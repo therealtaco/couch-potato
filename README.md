@@ -15,8 +15,14 @@ I tried to implement most necessary system settings into the app as to cut down 
 :large_blue_circle: Horizontal Rows (Favorites, Recent, and your own rows), with names and subtitles
   
 :eye: All Apps Page
+
+<img width="3840" height="2160" alt="apps" src="https://github.com/user-attachments/assets/89d69cf3-5e02-412b-ba13-233ac53d8719" />
+
   
 :mag: Search Function 
+
+<img width="3840" height="2160" alt="search" src="https://github.com/user-attachments/assets/5bf7cf07-35cb-42b6-87a0-73bb2041239d" />
+
   
 :arrow_right: Left menu: Home, Apps, Search, Backup, Update System, Settings, and Power Off / Restart / Sleep
 
@@ -39,7 +45,11 @@ I tried to implement most necessary system settings into the app as to cut down 
   
 :pencil2: Edit mode to reorder and rename rows and apps
 
+
 :keyboard: On-screen keyboard for controllers
+
+<img width="3300" height="1556" alt="osc" src="https://github.com/user-attachments/assets/59c1c9aa-6638-4e3e-9f8e-7061ba4a4a02" />
+
 
 ---
 
