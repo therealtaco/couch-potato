@@ -1,35 +1,48 @@
-# Couch Potato
+# :couch_and_lamp: Couch Potato
 
-A couch-friendly home theater PC app for launching apps with a keyboard or controller.
+A couch-friendly home theater PC app for launching apps with a keyboard or controller. Displays horizontal rows for launching apps via scripts
 
-Rows of apps you scroll through, a clock and button bar along the top, a menu that slides in
-from the left, a wallpaper behind it all, and a Settings page so you rarely need to edit files.
+This app was built to mimic the functionality of KDE Plasma Bigscreen, but running as a standalone app instead of as a Desktop Environment. The concept here is simple - give an entry a name, an image, and a script to run when selected. This app does not automatically detect apps installed on your system, so everything needs to be set manually. This was built as a small personal project and was not intended for public release, but here we are - it is not perfect and won't work for everyone, but it gets the job done.
 
----
+I tried to implement most necessary system settings into the app as to cut down on the amount of time having to revert back to the desktop for minimal changes. Same goes for changes to the app itself, and the changes are automatically reflected in the .config file - so edit however you please
 
-## License
-
-Flex Launcher is released into the public domain under the Unlicense, and so is Couch Potato.
-See the `UNLICENSE` file.
+<img width="3840" height="2160" alt="Base" src="https://github.com/user-attachments/assets/8c169104-9212-4785-9139-2d8d770e6eef" />
 
 ---
 
 ## Features
 
-- Rows of apps (Favorites, Recent, and your own rows), with names and small subtitles
-- Apps page and Search, each with a sort option
-- Left menu: Home, Apps, Search, Backup, Update System, Settings, and Power Off / Restart / Sleep
-  (power buttons ask "Are you sure?" first)
-- Settings page: audio, wallpaper, colors, weather, network, Bluetooth, language, and more
-- Tile backgrounds: a solid color, a gradient, or an image, for all apps or one app
-- Wallpaper: picture, solid color, gradient, slideshow, or video
-- Drop shadows (icons, text, settings, menu buttons), each one adjustable
-- Sounds for select, back, errors, and the left menu, plus an optional sound for starting an app
-- Clock, date, and weather at the top
-- Edit mode to reorder and rename rows and apps
-- On-screen keyboard for controllers
+:large_blue_circle: Horizontal Rows (Favorites, Recent, and your own rows), with names and subtitles
+  
+:eye: All Apps Page
+  
+:mag: Search Function 
+  
+:arrow_right: Left menu: Home, Apps, Search, Backup, Update System, Settings, and Power Off / Restart / Sleep
+
+<img width="3840" height="2160" alt="side menu" src="https://github.com/user-attachments/assets/697716cb-d32c-47ba-93b0-f23a2494eb22" />
+
+  
+:gear: Settings Page: Audio, Wallpaper, Colors, Weather, Network, Bluetooth, Language, and more
+
+<img width="3840" height="2160" alt="settings" src="https://github.com/user-attachments/assets/c1fb72c4-6cfe-4962-93d7-b3167437ca33" />
+
+:purple_square: Tile backgrounds: a solid color, a gradient, or an image, for all apps or one app
+  
+:paintbrush: Wallpaper: picture, solid color, gradient, slideshow, or .mp4
+  
+:white_circle: Drop shadows (icons, text, settings, menu buttons), each one adjustable
+  
+:speaker: Sounds for select, back, errors, and the left menu, plus an optional sound for starting an app
+
+:alarm_clock: Clock, date, and weather at the top
+  
+:pencil2: Edit mode to reorder and rename rows and apps
+
+:keyboard: On-screen keyboard for controllers
 
 ---
+
 
 ## Requirements
 
@@ -39,9 +52,16 @@ See the `UNLICENSE` file.
 
 Only tested on one machine so far. Other setups may need changes.
 
+
 ---
 
 ## Install
+
+### :red_square: Fedora
+
+Coming Soon
+
+### :green_square: Arch Linux
 
 From the top of the source folder:
 
@@ -69,8 +89,8 @@ To build without installing:
 | Back / close        | Esc           | B             |
 | Open the left menu  | Left          | Left          |
 
-Controller buttons can be changed in the `[Gamepad]` section of the config file.
-Keyboard shortcuts can be added in `[Hotkeys]`.
+- Controller buttons can be changed in the `[Gamepad]` section of the config file.
+- Keyboard shortcuts can be added in `[Hotkeys]`.
 
 ---
 
@@ -84,27 +104,6 @@ Your settings file is `~/.config/couch-potato/config.ini`.
 - It is never overwritten when you install a new version. New options are added by hand.
 - Your own files go in the same folder: `icons/`, `wallpapers/`, `sounds/`, `scripts/`.
 - Paths can be written as `~/Pictures/pic.png`, a full path, or a short path next to the file.
-
-### Example: one app with a gradient background
-
-    [Tiles]
-    BackgroundType=Color
-
-    [Gaming]
-    Entry1=Steam;steam.png;steam -bigpicture
-    Entry1.BackgroundType=Gradient
-    Entry1.GradientColor1=#5A8DEE
-    Entry1.GradientColor2=#1B2838
-    Entry1.GradientDirection=Vertical
-
-Other apps keep the solid color. Use `Entry1.BackgroundImage=~/Pictures/tile.png` for a picture.
-
-### Example: a sound when an app starts
-
-    [Sound]
-    LaunchFile=~/sounds/launch.wav
-
-There is no standard sound for this one, so it stays silent until you give it a file.
 
 ---
 
@@ -125,19 +124,19 @@ appears if its line is set in the config file:
 
 ---
 
-## Known limitations
+## Known limitations/Bugs
 
-- Tested only on Arch with XFCE on X11
 - New menu labels are not translated yet
 - The blur behind the left menu is an approximation
 - If OnLaunch=Quit is used, a launch sound is cut short when the launcher closes
 
 ---
 
-## Building from source and history
 
-The source is C with SDL2 and CMake. Each feature was added as a numbered milestone
-(M83, M99, M103...), so the git history follows the same steps.
+## License
+
+Flex Launcher is released into the public domain under the Unlicense, and so is Couch Potato.
+See the `UNLICENSE` file.
 
 ---
 
