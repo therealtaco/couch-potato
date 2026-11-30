@@ -1,0 +1,581 @@
+# ======================================================================================
+#  COUCH POTATO - CONFIGURATION
+# ======================================================================================
+#  This one file controls everything. It is split into [Sections]. Lines that start with
+#  a # are notes for you and are ignored. Changes take effect the next time the program starts.
+#
+#  WHAT LIVES WHERE
+#     YOUR CONTENT   [General]  [Rows]  [Tiles]  and your row sections ([Gaming] [Video] [System])
+#     LOOK           [Appearance]  [Wallpaper]  [Shadows]  [Animations]  [Sound]
+#     TOP OF SCREEN  [Header]  [Clock]  [Weather]
+#     EXTRAS         [Network]  [Screensaver]  [Regional]
+#     CONTROLS       [Hotkeys]  [Gamepad]
+#
+#  PATHS: anywhere a file is asked for (wallpaper, icons, fonts, sounds) you can write
+#     /home/you/Pictures/wall.jpg   a full path
+#     ~/Pictures/wall.jpg           ~ means your home folder
+#     icons/jellyfin.png            a short path, looked for next to this file first
+#  This file lives in ~/.config/couch-potato/. That folder also has "icons", "wallpapers",
+#  "sounds" and "scripts" folders for your own files. An app's command can run one of your
+#  scripts, like ~/.config/couch-potato/scripts/my-script.sh (make it runnable with chmod +x).
+#
+#  The pencil button inside the program (reorder and rename rows and apps) and the Settings
+#  page (the gear) write their changes into this file, so editing here and there never fight.
+# ======================================================================================
+
+
+# ======================================================================================
+#  [General]  - how the program starts and behaves
+# ======================================================================================
+#  DefaultMenu  the row shown first (optional: the first row is used if you leave it out)
+#  VSync        true keeps the picture smooth. false uses less graphics power.
+#  OnLaunch     what the launcher does while an app you started is running:
+#                  Blank  show a black screen, and come back when the app closes
+#                  None   keep showing the launcher
+#                  Quit   close the launcher
+#  StartupCmd   a command to run once when the launcher starts (optional)
+#  QuitCmd      a command to run when the launcher closes (optional)
+[General]
+DefaultMenu=Gaming
+VSync=true
+OnLaunch=Blank
+#StartupCmd=~/scripts/on-start.sh
+#QuitCmd=~/scripts/on-quit.sh
+
+
+# ======================================================================================
+#  [Rows]  - which rows appear, and in what order
+# ======================================================================================
+#  Each RowN line names a row section (further down). Rows appear top to bottom by number.
+#      MOVE a row:    swap the names on the Row lines (or use the pencil button).
+#      HIDE a row:    put a # in front of its Row line.
+#      ADD a row:     write a new [Section] below, then add a Row line for it.
+#      DELETE a row:  delete its [Section] AND its Row line.
+#      RENAME a row:  change Title= inside its section (or use the pencil button).
+#
+#  RecentCount     how many apps the "Recent" row at the top shows (newest first).
+#                  0 turns it off, 30 is the most. Kept in ~/.local/state/couch-potato/recent.ini
+#                  To take an app out of it: highlight it, press B (keyboard) or the right
+#                  shoulder button (controller), and choose "Remove from Recent".
+#  RecentTitle     the name shown above the Recent row
+#  FavoritesTitle  the name shown above the Favorites row. There is no Favorites section:
+#                  the row appears once you add an app. Highlight an app, press B (keyboard) or
+#                  the right shoulder button (controller), and choose "Add to Favorites".
+#                  Kept in ~/.local/state/couch-potato/favorites.ini
+[Rows]
+Row1=Gaming
+Row2=Video
+Row3=System
+RecentCount=8
+RecentTitle=Recent
+#FavoritesTitle=Favorites
+
+
+# ======================================================================================
+#  [Tiles]  - the size and shape of the app tiles
+# ======================================================================================
+#  Sizes are percentages of the standard size, so they look right on any screen.
+#  Width / Height  the tile's size: 100 is standard, 150 is half as big again (40 to 200)
+#  IconSize        the icon's size as a percent of the tile height (10 to 100). 52 is standard.
+#                  One app can have its own with EntryN.IconSize (see the row sections).
+#  Background      true draws a colored tile behind each icon, false shows only the icon
+#  TileColor       the tile color when an app has no Color= of its own (as #RRGGBB)
+#  Opacity         how solid the tile backgrounds are, 0 (invisible) to 100 (solid)
+#  BackgroundShape Square or Circle. Circle gives a pill when Width and
+#                  Height differ.
+#  CornerRadius    how round square tiles are, as a percent of their height: 0 is sharp,
+#                  4 is standard, 50 is a pill
+#  TitleAlign      where an app's name sits under its tile: Left, Center or Right
+#  SubtitleAlign   the same for the small text under the name
+[Tiles]
+Width=100
+Height=100
+IconSize=52
+Background=true
+TileColor=#3B3B40
+# What is behind each app icon: Color (a solid color, the default), Gradient or Image.
+#   Color     uses TileColor above
+#   Gradient  uses the four GradientXXX lines below (they work like the ones in [Wallpaper])
+#   Image     uses BackgroundImage (cropped to fit each tile); TileColor is used if the file is not found
+# Any app can have its own (see EntryN.BackgroundType and friends further down).
+BackgroundType=Color
+#GradientColor1=#4A4A54
+#GradientColor2=#2A2A2E
+#GradientDirection=Vertical
+#GradientCenter=50
+#BackgroundImage=~/Pictures/tile.png
+Opacity=100
+BackgroundShape=Square
+CornerRadius=4
+TitleAlign=Left
+SubtitleAlign=Left
+
+
+# ======================================================================================
+#  ROW SECTIONS  - one per row: its name, and the apps in it
+# ======================================================================================
+#  Title  the name shown above the row (the section name is used if you leave it out)
+#
+#  Each app is up to four lines, all ending in the same number N:
+#     EntryN=Name;Icon;Command    (required)
+#     EntryN.Subtitle=text        the small text under the name
+#     EntryN.Color=#RRGGBB        this tile's background color (a solid color, whatever [Tiles] BackgroundType says)
+#     EntryN.BackgroundType=Color|Gradient|Image   this tile's own kind of background
+#     EntryN.GradientColor1= / GradientColor2= / GradientDirection= / GradientCenter=   this tile's own gradient
+#     EntryN.BackgroundImage=path this tile's own background picture (on its own it is enough to use it)
+#     EntryN.IconSize=NN          this app's icon size (10 to 200), if one picture looks
+#                                 too big or too small next to the others
+#     Name     what is written under the tile
+#     Icon     the picture on the tile (.png, .svg or .jpg)
+#     Command  what runs on Enter: a script or any program you could type in a terminal,
+#              like  ~/scripts/jellyfin.sh  or  steam -bigpicture
+#              Start it with :fork if the launcher should not wait for it.
+#  Keep an app's Subtitle/Color lines directly under its Entry line. Apps appear in the
+#  order of the lines.
+#
+#  The examples below only show a notification, so they are safe to try.
+#  Replace each command with your own script.
+
+[Gaming]
+Title=Gaming
+Entry1=Steam;@ICONS_PREFIX@steam.png;:fork notify-send Steam
+Entry1.Subtitle=Play your games
+Entry1.Color=#1B2838
+Entry2=RetroArch;@ICONS_PREFIX@retroarch.png;:fork notify-send RetroArch
+Entry2.Subtitle=Classic games
+Entry2.Color=#4A2A4F
+
+[Video]
+Title=Video Streaming
+Entry1=Plex;@ICONS_PREFIX@plex.png;:fork notify-send Plex
+Entry1.Subtitle=Stream your library
+Entry1.Color=#5A3A1E
+Entry2=Kodi;@ICONS_PREFIX@kodi.png;:fork notify-send Kodi
+Entry2.Subtitle=Media center
+Entry2.Color=#1F5F7A
+
+[System]
+Title=System
+Entry1=Restart;@ICONS_PREFIX@restart.png;:fork notify-send Restart
+Entry1.Subtitle=Restart the computer
+Entry2=Sleep;@ICONS_PREFIX@sleep.png;:fork notify-send Sleep
+Entry2.Subtitle=Suspend to RAM
+Entry2.Color=#2D4A3E
+
+
+# ======================================================================================
+#  [Appearance]  - colors, font and submenus  (the Settings page changes the colors)
+# ======================================================================================
+#  TextColor       the color of all text (as #RRGGBB)
+#  AccentColor     the color of the highlight outline and selections. Any #RRGGBB works,
+#                  not only the Settings page's swatches.
+#  Font            a font file (.ttf or .otf) for all text, like Font=~/fonts/Roboto-Regular.ttf
+#                  Leave it out (or if the file is missing) to use the built-in font. The font
+#                  must include the letters your language uses. The Settings page lists the
+#                  fonts installed on your computer (Language & Region > Font).
+#  SubmenuOpacity  how solid the submenus are (power panel, Settings lists, sort list):
+#                  0 is invisible, 100 is solid, 96 is standard
+#  ColorPickerOpacity
+#                  how solid the Text Color / Accent Color pick windows of the Settings page
+#                  are: 0 is invisible, 100 is solid, 70 is standard
+#                  (a line you have to add by hand if your config.ini is older than this)
+#  SideMenuMs      how long the menu on the left (press Left when the highlight is already as
+#                  far left as it goes) takes to slide in and out, in milliseconds. 0: no
+#                  animation. 250 is standard
+#  SideMenuDim     how much the wallpaper beside that menu is darkened: 0 to 100, 45 is standard
+#  SideMenuBlur    how blurred that wallpaper is: 0 (sharp) to 10, 2 is standard
+#                  (the three SideMenu lines are lines you have to add by hand if your
+#                  config.ini is older than this)
+#  SettingsSidebarTransparency
+#                  how much of the wallpaper shows through the list of categories on the
+#                  Settings page: 0 is solid, 100 is fully see-through, 40 is standard
+#                  (a line you have to add by hand if your config.ini is older than this)
+[Appearance]
+TextColor=#FFFFFF
+AccentColor=#3DAEE9
+SubmenuOpacity=96
+SettingsSidebarTransparency=40
+ColorPickerOpacity=70
+SideMenuMs=250
+SideMenuDim=45
+SideMenuBlur=2
+#Font=~/fonts/Roboto-Regular.ttf
+
+
+# ======================================================================================
+#  [Wallpaper]  - what is behind everything
+# ======================================================================================
+#  Type  Picture    a picture (set Image)
+#        Color      one plain color (set Color)
+#        Gradient   a blend of two colors (set GradientColor1/2, GradientDirection, GradientCenter)
+#        Slideshow  pictures from a folder, fading from one to the next
+#        Video      a video file (.mp4 and others) that plays silently and starts again when it ends
+#
+#  Picture:
+#    Image          your picture (a path, see PATHS at the top). It fills the screen without
+#                   stretching; edges that do not fit are cropped. Leave it out for a dark background.
+#  Color:
+#    Color          the plain color, as #RRGGBB
+#  Gradient:
+#    GradientColor1 the first color: left (Horizontal) or top (Vertical)
+#    GradientColor2 the second color: right (Horizontal) or bottom (Vertical)
+#    GradientDirection  Vertical or Horizontal
+#    GradientCenter 0 to 100: where the two colors meet. 50 is the middle of the screen.
+#  Slideshow:
+#    SlideshowFolder  the folder with the pictures (.jpg .jpeg .png .webp .bmp), shown in name
+#                   order. Standard: the 'wallpapers/slideshow' folder next to this file.
+#    SlideshowTime  seconds each picture stays up (3 or more)
+#  Video:
+#    Video          the video file (a path, see PATHS at the top). It fills the screen without
+#                   stretching, like a picture. It has no sound (use MusicFile in [Sound] for that),
+#                   and it pauses while another program is open. Needs the ffmpeg libraries
+#                   (Arch: sudo pacman -S ffmpeg). If it can't play, the Image picture is used.
+#                   Blur does not apply to video; DimTop and DimBottom do.
+#    VideoDecoder   Auto     the graphics card decodes the video if it can (VAAPI for Intel and AMD,
+#                           CUDA or VDPAU for NVIDIA), otherwise the processor does. Standard.
+#                   VAAPI, CUDA or VDPAU   try only that one (then the processor)
+#                   Software   the processor only (uses much more power; for videos the card can't do)
+#                   Run the launcher with --debug to see which one was used.
+#
+#  Pictures, slideshows and videos can be darkened and blurred so the tiles stay readable:
+#    Blur           0 to 5. 0 is sharp, every step doubles the blur.
+#    DimTop         how dark the top of the screen is, 0 to 100 (percent)
+#    DimBottom      how dark the bottom is, 0 to 100
+#    GradientStart  how far down the darkening starts (percent of the screen height)
+#    GradientEnd    how far down it reaches DimBottom (percent of the screen height)
+#    DimColor       the color of the darkening, as #RRGGBB
+[Wallpaper]
+Type=Picture
+Image=@ICONS_PREFIX@../wallpapers/sample.jpg
+#Image=~/Pictures/my-wallpaper.jpg
+Color=#121422
+GradientColor1=#2B3A67
+GradientColor2=#0B0B14
+GradientDirection=Vertical
+GradientCenter=50
+#SlideshowFolder=~/Pictures/slideshow
+SlideshowTime=30
+#Video=~/Videos/loop.mp4
+#VideoDecoder=Auto
+Blur=0
+DimTop=15
+DimBottom=80
+GradientStart=30
+GradientEnd=75
+DimColor=#0A0A14
+
+
+# ======================================================================================
+#  [Shadows]  - soft drop shadows behind things, each one switched on and adjusted on its own
+# ======================================================================================
+#  Every kind has the same five lines, starting with its name:
+#     <Name>Shadow    true or false: is there a shadow
+#     <Name>Opacity   how dark it is, 0 to 100 (100 is solid black)
+#     <Name>Blur      how far its soft edge spreads, 0 to 20 (0 is a hard shadow)
+#     <Name>OffsetX   how far it is moved to the right, -100 to 100 (negative: left)
+#     <Name>OffsetY   how far it is moved down, -100 to 100 (negative: up)
+#  Blur and the offsets are in pixels on a 1080-high screen; other screens scale them.
+#
+#  The kinds (<Name>):
+#     Icons         the app icons (the pictures on the tiles)
+#     Clock         the clock and the date
+#     HeaderIcons   the icon buttons at the top right
+#     Weather       the weather icon and temperature
+#     RowTitles     the row names (Gaming, Video...) and the Apps page title
+#     AppTitles     the app names under the tiles
+#     Subtitles     the small text under the app names
+#     SettingRows   the settings on the right of the settings page
+#     MenuButtons   the buttons of the menu on the left (and the Backup menu)
+#     ConfirmButtons  the Yes / No buttons of "Are you sure?" (power off, restart)
+#
+#  The app icons, the settings, and the buttons of the left menu have a shadow to begin with (the
+#  last three are not written out below: add the lines to change them, or SettingRowsShadow=false to
+#  switch one off). To switch another one on, take the # away from its
+#  Shadow line (the other lines are only needed if you want to change them: if you leave them out, the
+#  standard values shown here are used). Text looks best with a small Blur (2 to 4).
+[Shadows]
+IconsShadow=true
+IconsOpacity=40
+IconsBlur=8
+IconsOffsetX=0
+IconsOffsetY=6
+
+#ClockShadow=true
+#ClockOpacity=60
+#ClockBlur=3
+#ClockOffsetX=0
+#ClockOffsetY=2
+
+#HeaderIconsShadow=true
+#HeaderIconsOpacity=50
+#HeaderIconsBlur=4
+#HeaderIconsOffsetX=0
+#HeaderIconsOffsetY=3
+
+#WeatherShadow=true
+#WeatherOpacity=60
+#WeatherBlur=3
+#WeatherOffsetX=0
+#WeatherOffsetY=2
+
+#RowTitlesShadow=true
+#RowTitlesOpacity=60
+#RowTitlesBlur=3
+#RowTitlesOffsetX=0
+#RowTitlesOffsetY=2
+
+#AppTitlesShadow=true
+#AppTitlesOpacity=60
+#AppTitlesBlur=3
+#AppTitlesOffsetX=0
+#AppTitlesOffsetY=2
+
+#SubtitlesShadow=true
+#SubtitlesOpacity=60
+#SubtitlesBlur=3
+#SubtitlesOffsetX=0
+#SubtitlesOffsetY=2
+
+
+# ======================================================================================
+#  [Animations]  - how fast things move (in milliseconds; 0 turns that animation off)
+# ======================================================================================
+#  TileHighlightMs     the highlight growing onto a tile and shrinking off the last one (130)
+#  ScrollMs            scrolling from tile to tile and row to row. Smaller is snappier. (130)
+#  HeaderHighlightMs   the focus ring gliding between the icons at the top (120)
+#  SubmenuHighlightMs  the highlight gliding between items in submenus and the Settings page (120)
+#  SubmenuOpenMs       submenus fading and growing in when they open, and out when they close (160)
+[Animations]
+TileHighlightMs=130
+ScrollMs=130
+HeaderHighlightMs=120
+SubmenuHighlightMs=120
+SubmenuOpenMs=160
+
+
+# ======================================================================================
+#  [Sound]  - the clicks and beeps of the menus
+# ======================================================================================
+#  Enabled       true or false (false switches all sounds and the music off)
+#  Volume        0 to 100 (100 is the full volume of the sound file)
+#
+#  One line for each sound. What you write after the = decides what you hear:
+#     default         the standard sound (your own navigate.wav, select.wav, back.wav, error.wav or menu.wav in
+#                     ~/.config/couch-potato/sounds is used first if you have put one there)
+#     a file path     your own .wav file, for example ~/sounds/click.wav
+#     (nothing)       no sound at all. A line with a # in front of it (like the ones below) is off:
+#                     take the # away to switch that sound on.
+#
+#  Settings > Audio > App Volume changes Volume, and App Sounds puts the # in front of the lines
+#  below (off) or takes it away again (on). They only play while those lines are active.
+#  Select, Back and Error have standard sounds. Moving around has none (it would be annoying): it
+#  stays silent unless you take the # off NavigateFile and give it a .wav file of your own.
+#
+#  NavigateFile  moving around the menus
+#  SelectFile    Enter on something (starting an app, picking an item)
+#  BackFile      going back or closing a panel
+#  ErrorFile     something went wrong (an app that won't start, a failed connection)
+#  MenuOpenFile  the menu on the left slides in
+#  MenuCloseFile ... and slides out again (the same standard sound as MenuOpenFile, but its own line)
+#  LaunchFile    an app is started. There is NO standard sound for this one: it stays silent until you
+#                give it a .wav file of your own (even "default" plays nothing). When it plays, Enter
+#                does not click as well. Quitting the launcher on launch (OnLaunch=Quit) cuts it short.
+[Sound]
+Enabled=true
+Volume=100
+#NavigateFile=default
+SelectFile=default
+BackFile=default
+ErrorFile=default
+MenuOpenFile=default
+MenuCloseFile=default
+#LaunchFile=~/sounds/launch.wav
+
+#  Background music: one track (mp3, ogg, flac or wav) that plays all the time and starts again when it
+#  ends. It stops while another program is open and comes back with you. Needs the SDL2_mixer library
+#  (Arch: sudo pacman -S sdl2_mixer). With the line commented out there is no music.
+#  MusicVolume   0 to 100
+#MusicFile=~/Music/ambient.mp3
+#MusicVolume=50
+
+
+# ======================================================================================
+#  [Header]  - the clock and the icon buttons along the top
+# ======================================================================================
+#  Layout      split           clock on one side, buttons on the other
+#              stacked-top     buttons on top, clock underneath
+#              stacked-bottom  clock on top, buttons underneath
+#  ClockSide   left or right: the edge the clock is on (Settings: "Clock Position")
+#  ClockStacked  true puts the time above the date, false side by side (Settings: "Clock Layout")
+#  Clock / Date  true or false: show the time / the date
+#  Buttons     which buttons to show, in order, separated by commas. Choose from:
+#                 search, apps, edit, volume, bluetooth, wallpaper, network, settings, power
+#              The Settings page can switch the buttons of its categories on and off for you
+#              ("Show on Home Screen"); it keeps this line up to date.
+#              (bluetooth needs the "bluetoothctl" program, from BlueZ; without it the button is left out)
+#  ButtonColor       the color of all the icons (as #RRGGBB). White if left out.
+#  ButtonColor.NAME  the color of one icon, like ButtonColor.power=#E5484D
+#  Button.NAME       what Enter does on a button. Leave these alone unless you know why:
+#                 :search :apps :edit :settings :settings wallpaper :panel volume :panel bluetooth :panel network :panel power
+#                 (or point one at your own script, like Button.power=~/scripts/menu.sh)
+[Header]
+Layout=split
+ClockSide=left
+ClockStacked=false
+Clock=true
+Date=true
+Buttons=search,apps,edit,volume,bluetooth,network,settings,power
+#ButtonColor=#FFFFFF
+#ButtonColor.power=#E5484D
+Button.search=:search
+Button.apps=:apps
+Button.edit=:edit
+Button.volume=:panel volume
+Button.bluetooth=:panel bluetooth
+#Button.wallpaper=:settings wallpaper
+Button.network=:panel network
+Button.settings=:settings
+Button.power=:panel power
+
+
+# ======================================================================================
+#  [Clock]  - how the time and date are written  (the Settings page changes these)
+# ======================================================================================
+#  TimeFormat      12hr, 24hr, or Auto (follows your system's region)
+#  DateFormat      Auto, or MDY (November 12, 2026), DMY (12 November 2026) or YMD (2026-11-12)
+#  IncludeWeekday  true or false: show "Thursday" in front of the date
+#  Enabled         leave this false. The clock at the top is controlled by [Header].
+[Clock]
+Enabled=false
+TimeFormat=Auto
+DateFormat=Auto
+IncludeWeekday=true
+
+
+# ======================================================================================
+#  [Weather]  - the temperature and a weather icon, under the header icons
+# ======================================================================================
+#  The weather comes from open-meteo.com (free, no account); the program "curl" must be
+#  installed. It is looked up in the background, so it never slows anything down.
+#  Enabled         true or false
+#  Location        Town, State or Region, Country: Cedar Rapids, Iowa, USA  /  Paris, France
+#                  (or coordinates: 41.97,-91.67)
+#  Unit            F (Fahrenheit) or C (Celsius)
+#  Side            Left (standard), Right (under the icons), or Off
+#  Size            percent of the standard size, 50 to 300
+#  Spacing         the gap above the widget, -100 to 300 (20 is standard; bigger moves it down)
+#  RefreshMinutes  how often to look the weather up again, 5 or more
+[Weather]
+Enabled=true
+Location=Cedar Rapids, Iowa, USA
+Unit=F
+Side=Left
+Size=100
+Spacing=20
+RefreshMinutes=15
+
+
+# ======================================================================================
+#  [Network]  - the VPN line in the Network panel
+# ======================================================================================
+#  The panel shows a VPN line and a connect/disconnect button when it finds a VPN it can
+#  control, and nothing at all when it does not. It looks for NordVPN, ExpressVPN,
+#  Proton VPN, and any VPN or WireGuard connection saved in NetworkManager (that is also
+#  the way to use Surfshark, Mullvad or your own config). Sign in to the VPN's own app first;
+#  the launcher only connects and disconnects.
+#  Vpn            Auto (look for one), Off (never show it), or NordVPN, ExpressVPN,
+#                 ProtonVPN, NetworkManager
+#  VpnName        what to call it on screen, like VpnName=Surfshark
+#  VpnConnection  with NetworkManager: the saved connection to use, as listed by
+#                 "nmcli connection show" (the first VPN is used if you leave it out)
+[Network]
+Vpn=Auto
+#VpnName=Surfshark
+#VpnConnection=Surfshark US
+
+
+# ======================================================================================
+#  [Screensaver]  - what the screen does when nobody has pressed anything for a while
+# ======================================================================================
+#  Enabled    true turns it on
+#  IdleTime   seconds without a button press before it starts (3 to 900)
+#  Type       Dim (fades darker), Clock (fades to black with a clock drifting around), Blank (black)
+#  Intensity  how dark Dim gets, 1% to 100%
+#  The first button press only wakes the screen.
+[Screensaver]
+Enabled=false
+IdleTime=300
+Type=Clock
+Intensity=70%
+
+
+# ======================================================================================
+#  [Regional]  - language and time zone  (also changed from the Settings page)
+# ======================================================================================
+#  TimeZone  like America/Chicago or Europe/Paris. System follows the computer. This does
+#            NOT change the computer's clock.
+#  Language  en, es (Español), fr (Français), de (Deutsch) ... System follows the computer
+#            (English if there is no translation). To ADD a language, put a file like es.ini
+#            in ~/.config/couch-potato/lang/ (assets/lang/TEMPLATE.txt explains how).
+[Regional]
+TimeZone=System
+Language=System
+
+
+# ======================================================================================
+#  [Hotkeys]  - keyboard shortcuts (optional)
+# ======================================================================================
+#  HotkeyN=KeyCode;Command
+#  KeyCode is the key as a hex number with a # in front (#1B is Esc). Command is the same
+#  kind of command as for an app. :quit closes the launcher.
+#  The B key is built in: it opens the options menu of the highlighted app (:options).
+#  Give B another job here (Hotkey2=#62;...) if you prefer.
+[Hotkeys]
+Hotkey1=#1B;:quit
+
+
+# ======================================================================================
+#  [Gamepad]  - game controller support (on by default)
+# ======================================================================================
+#  The buttons below are what is used when this section is missing. Change the command after
+#  the = to remap a button, or put a # in front of a line to leave it unused. (If you list
+#  any buttons, only the ones you list are used.)
+#  Commands: :left :right :up :down :select :back :search :apps :settings :edit :options :panel
+#            :quit  (or any command you can give an app)
+#  On-screen keyboard (appears by itself when you search or rename with a controller):
+#     A types the key, B goes back, X deletes, Y adds a space, LB is Shift,
+#     RB switches between letters and symbols, Start is Done.
+#  OnScreenKeyboard  Auto (only when you last used a controller), Always (also for a keyboard
+#                    or a remote that acts like one) or Never
+[Gamepad]
+Enabled=@DEFAULT_GAMEPAD_ENABLED@
+OnScreenKeyboard=Auto
+DeviceIndex=@DEFAULT_GAMEPAD_DEVICE@
+LStickX-=:left
+LStickX+=:right
+LStickY-=:up
+LStickY+=:down
+ButtonDPadLeft=:left
+ButtonDPadRight=:right
+ButtonDPadUp=:up
+ButtonDPadDown=:down
+ButtonA=:select
+ButtonB=:back
+ButtonX=:search
+ButtonY=:apps
+ButtonRightShoulder=:options
+ButtonStart=:settings
+ButtonBack=:edit
+
+# Extra buttons in the menu on the left (press Left at the left edge of the home screen).
+# A button only appears while its line below points at a script or command, so with the
+# lines commented out (the default) the menu has just Home, Search and Settings.
+# The command is run like any app command; use the full path, or ~/ for your home folder.
+# To see the output, run it in a terminal, e.g.  xfce4-terminal -e ~/scripts/backup-docker.sh
+#   BackupDocker   "Backup Docker"   (these two share one "Backup" button that opens a small
+#   BackupSystem   "Backup System"    menu; a choice is only listed if its line is set)
+#   UpdateSystem   "Update System"
+[SideMenu]
+#BackupDocker=~/scripts/backup-docker.sh
+#BackupSystem=~/scripts/backup-system.sh
+#UpdateSystem=~/scripts/update-system.sh

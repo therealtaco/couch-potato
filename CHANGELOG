@@ -1,0 +1,5 @@
+Couch Potato 0.1
+- Rows of apps, scrolling horizontally past the screen edge
+- Header with clock, date and button bar (three layouts)
+- Wallpaper with blur and gradient
+- Config is created in ~/.config/couch-potato on first run

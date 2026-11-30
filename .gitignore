@@ -1,0 +1,8 @@
+docs/Gemfile.lock
+docs/_site
+docs/.jekyll-cache
+build/
+*.before-m*
+*.pkg.tar.*
+pkg/
+packaging/arch/src/
