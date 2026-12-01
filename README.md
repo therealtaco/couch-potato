@@ -71,7 +71,19 @@ Only tested on one machine so far. Other setups may need changes.
 
 Coming Soon
 
-### :green_square: Arch Linux
+### :green_square: Arch Linux 
+
+#### Method 1:
+
+Download <i> couch-potato-1.0.0-x86_64.pkg.tar.zst </i>
+
+Run: 
+
+``` 
+sudo pacman -U couch-potato-1.0-1-x86_64.pkg.tar.zst
+```
+
+#### Method 2:
 
 From the top of the source folder:
 
