@@ -33,7 +33,7 @@ I tried to implement most necessary system settings into the app as to cut down 
 
 <img width="75%" height="2160" alt="settings" src="https://github.com/user-attachments/assets/c1fb72c4-6cfe-4962-93d7-b3167437ca33" />
 
-:purple_square: <b> Tile backgrounds: </b> a solid color, a gradient, or an image, for all apps or one app
+:purple_square: <b> Tile Backgrounds: </b> Solid color, Gradient, or Image
   
 :paintbrush: <b> Wallpaper: </b> Solid Color, Gradient, Photo (PNG, JPG/JPEG, WEBP), Slideshow (PNG, JPG/JPEG, WEBP, BMP), or Videos (FFmpeg file types)
   
@@ -41,7 +41,7 @@ I tried to implement most necessary system settings into the app as to cut down 
 
 :alarm_clock: Clock, Date, and Weather
   
-:pencil2: <b> Edit mode: </b> Change Row Order, Tile Order, or Row Names without editing the config file manually
+:pencil2: <b> Edit Mode: </b> Change Row Order, Tile Order, or Row Names without editing the config file manually
 
 <img width="75%" height="2160" alt="edit" src="https://github.com/user-attachments/assets/9a81e448-9152-4ac6-a5af-51a776ef62a9" />
 
