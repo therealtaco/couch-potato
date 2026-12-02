@@ -1,3 +1,9 @@
+Couch Potato 1.1.0
+- Top Picks for You row: YouTube subscription uploads and recommendations, Jellyfin in-progress and new episodes (played in Kodi)
+- Big artwork banner for the highlighted pick, with Jellyfin show logos and YouTube channel pictures
+- Text size options for row names, tile names and subtitles
+- Fixes: long names no longer run into the next tile, tile corners no longer jump when the highlight moves
+
 Couch Potato 0.1
 - Rows of apps, scrolling horizontally past the screen edge
 - Header with clock, date and button bar (three layouts)

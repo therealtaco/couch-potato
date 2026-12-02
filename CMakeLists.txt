@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.18)
 project("Couch Potato" 
   LANGUAGES C
-  VERSION 0.1
+  VERSION 1.1.0
   DESCRIPTION "A couch-friendly application launcher with rows of apps"
 )
 set(EXECUTABLE_TITLE "couch-potato")

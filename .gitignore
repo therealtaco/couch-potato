@@ -11,3 +11,6 @@ packaging/arch/src/
 *.before-m*
 build/
 apply_m*.py
+*.pkg.tar.zst
+packaging/arch/pkg/
+packaging/arch/src/

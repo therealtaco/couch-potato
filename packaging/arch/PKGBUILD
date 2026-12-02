@@ -2,7 +2,7 @@
 # Do not run makepkg here by hand: run ./install-arch.sh from the top of the source folder
 # (it tells this file where the source is).
 pkgname=couch-potato
-pkgver=0.1
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="A couch-friendly application launcher with rows of apps"
 arch=('x86_64')

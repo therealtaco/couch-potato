@@ -75,12 +75,12 @@ Coming Soon
 
 #### Method 1:
 
-Download <i> couch-potato-1.0.0-x86_64.pkg.tar.zst </i>
+Download <i> couch-potato-1.1.0-1-x86_64.pkg.tar.zst </i>
 
 Run: 
 
 ``` 
-sudo pacman -U couch-potato-1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U couch-potato-1.1.0-1-x86_64.pkg.tar.zst
 ```
 
 #### Method 2:
