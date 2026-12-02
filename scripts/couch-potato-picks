@@ -1,0 +1,923 @@
+#!/usr/bin/env python3
+"""
+couch-potato-picks: the helper behind the "Top Picks" row of Couch Potato.
+
+  couch-potato-picks                 fetch your YouTube recommendations and your Jellyfin "continue watching"
+                                     and save them for the launcher (this is what the launcher runs)
+  couch-potato-picks play-kodi ID    play a Jellyfin item in Kodi (what a Jellyfin tile runs)
+  couch-potato-picks play-youtube ID open a YouTube video in the YouTube TV kiosk window (what a YouTube tile runs)
+
+Everything is set in the [TopPicks] section of ~/.config/couch-potato/config.ini. It only needs python 3.
+YouTube needs yt-dlp. Playing in Kodi needs Kodi with "Allow remote control via HTTP" switched on.
+"""
+import concurrent.futures
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from base64 import b64encode
+
+SECTION = "toppicks"
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,40}$")          # what an id may look like (keeps odd characters out of shell commands)
+TYPE_RE = re.compile(r"^[A-Za-z]{1,20}$")
+SELF = os.path.realpath(__file__)
+
+DEFAULT_YOUTUBE_CMD = shlex.quote(SELF) + " play-youtube %ID%"
+DEFAULT_JELLYFIN_CMD = shlex.quote(SELF) + " play-kodi %ID% %TYPE%"
+
+
+# ---------------------------------------------------------------- settings and files
+
+def config_path():
+    return os.environ.get("COUCH_POTATO_CONFIG") or os.path.join(
+        os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "couch-potato", "config.ini")
+
+
+def cache_dir():
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "couch-potato", "picks")
+
+
+def read_settings(path=None):
+    """The lines of the [TopPicks] section as a dict (keys in lower case)."""
+    settings = {}
+    try:
+        with open(path or config_path(), encoding="utf-8", errors="replace") as handle:
+            inside = False
+            for line in handle:
+                line = line.strip()
+                if not line or line[0] in "#;":
+                    continue
+                if line.startswith("["):
+                    inside = line.strip("[]").strip().lower() == SECTION
+                    continue
+                if inside and "=" in line:
+                    key, value = line.split("=", 1)
+                    settings[key.strip().lower()] = value.strip()
+    except OSError:
+        pass
+    return settings
+
+
+def truthy(value, default):
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def number(settings, key, default):
+    try:
+        return max(0, int(settings.get(key, default)))
+    except ValueError:
+        return default
+
+
+class Log:
+    def __init__(self):
+        self.lines = []
+
+    def __call__(self, text):
+        self.lines.append(text)
+
+    def save(self):
+        try:
+            with open(os.path.join(cache_dir(), "picks.log"), "w", encoding="utf-8") as handle:
+                handle.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\n" + "\n".join(self.lines) + "\n")
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- web
+
+def http_get(url, headers=None, timeout=20):
+    request = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return response.read()
+
+
+def is_picture(data):
+    return data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+
+
+def fetch_picture(urls, key):
+    """Download the first of the urls that is a picture, to the cache. Returns its path, or None."""
+    folder = os.path.join(cache_dir(), "img")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, hashlib.sha1(key.encode("utf-8")).hexdigest()[:20] + ".img")
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return path
+    for url, headers in urls:
+        try:
+            data = http_get(url, headers, timeout=15)
+        except (urllib.error.URLError, OSError, ValueError):
+            continue
+        if is_picture(data):
+            with open(path + ".tmp", "wb") as handle:
+                handle.write(data)
+            os.replace(path + ".tmp", path)
+            return path
+    return None
+
+
+def clean(text):
+    return " ".join(str(text or "").replace("\t", " ").split())
+
+
+def shorten(text, limit):
+    text = clean(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0].rstrip(",.;:- ") + "..."
+
+
+COLUMNS = ("title", "subtitle", "cmd", "image", "source", "hero", "kicker", "heading", "desc", "logo", "ltitle")
+
+
+# ---------------------------------------------------------------- YouTube
+
+WATCH_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+
+
+def parse_watch_description(html):
+    """The description out of the text of a YouTube watch page ("" if it is not in there)."""
+    found = re.search(r'"shortDescription":"((?:[^"\\]|\\.)*)"', html)
+    if found:
+        try:
+            return json.loads('"' + found.group(1) + '"')
+        except ValueError:
+            pass
+    found = re.search(r'<meta name="description" content="([^"]*)"', html)
+    if found:
+        import html as html_lib
+        return html_lib.unescape(found.group(1))
+    return ""
+
+
+def cookie_args(settings):
+    if settings.get("youtubecookies"):
+        return ["--cookies", os.path.expanduser(settings["youtubecookies"])]
+    browser = settings.get("youtubebrowser", "firefox")
+    if browser and browser.lower() != "none":
+        return ["--cookies-from-browser", browser]
+    return []
+
+
+def youtube_description(video, settings, notes):
+    """The description of a video (asked for once, then kept in the cache). Tries the watch page, then yt-dlp."""
+    folder = os.path.join(cache_dir(), "desc")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, video + ".txt")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            return handle.read()
+    text = ""
+    try:
+        page = http_get("https://www.youtube.com/watch?v=" + video,
+                        {"User-Agent": WATCH_AGENT, "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1"}, timeout=20)
+        text = shorten(parse_watch_description(page.decode("utf-8", "replace")), 500)
+        if not text:
+            notes.append("%s: no description found on the watch page" % video)
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        notes.append("%s: watch page failed (%s)" % (video, clean(error)))
+    if not text:
+        command = [settings.get("ytdlp") or "yt-dlp", "--skip-download", "--no-playlist", "--no-warnings"] + cookie_args(settings) + \
+                  ["--print", "%(description)s", "https://www.youtube.com/watch?v=" + video]
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=60)
+            text = shorten(done.stdout, 500) if done.returncode == 0 else ""
+            if not text:
+                notes.append("%s: yt-dlp gave no description (%s)" % (video, clean(done.stderr)[-160:] or "empty"))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            notes.append("%s: yt-dlp failed (%s)" % (video, clean(error)))
+    if text:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    return text
+
+
+CHANNEL_RE = re.compile(r"/channel/(UC[A-Za-z0-9_-]{22})")
+
+
+def channel_id_of(entry):
+    found = entry.get("channel_id") or ""
+    if re.match(r"^UC[A-Za-z0-9_-]{22}$", found):
+        return found
+    for key in ("channel_url", "uploader_url", "url"):
+        match = CHANNEL_RE.search(str(entry.get(key) or ""))
+        if match:
+            return match.group(1)
+    return ""
+
+
+def youtube_channel_logo(channel, notes):
+    """The picture of a YouTube channel (its round profile picture), kept in the cache. "" if it could not be found."""
+    key = "yt-chan-" + channel
+    have = fetch_picture([], key)
+    if have:
+        return have
+    try:
+        page = http_get("https://www.youtube.com/channel/" + channel,
+                        {"User-Agent": WATCH_AGENT, "Accept-Language": "en-US,en;q=0.9", "Cookie": "CONSENT=YES+1"}, timeout=20)
+        found = re.search(r'<meta property="og:image" content="([^"]+)"', page.decode("utf-8", "replace"))
+        if not found:
+            notes.append("%s: no picture on the channel page" % channel)
+            return ""
+        url = re.sub(r"=s\d+", "=s256", found.group(1).replace("&amp;", "&"))
+        return fetch_picture([(url, None)], key) or ""
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        notes.append("%s: channel page failed (%s)" % (channel, clean(error)))
+        return ""
+
+
+def youtube_feed(settings, source, limit):
+    """The videos (as yt-dlp lists them) of a YouTube feed: ":ytrec" (recommendations) or ":ytsubs" (your subscriptions)."""
+    command = [settings.get("ytdlp") or "yt-dlp", "--flat-playlist", "-J", "--no-warnings",
+               "--playlist-end", str(limit)]
+    command += cookie_args(settings)
+    command.append(source)
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=180)
+    except FileNotFoundError:
+        raise RuntimeError("yt-dlp was not found (install it, or set YtDlp= in [TopPicks])")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("yt-dlp took too long")
+    if done.returncode != 0 and not done.stdout.strip():
+        raise RuntimeError("yt-dlp failed: " + clean(done.stderr)[-300:])
+    try:
+        entries = json.loads(done.stdout).get("entries") or []
+    except ValueError:
+        raise RuntimeError("yt-dlp gave an answer that could not be read")
+    good = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        video = entry.get("id") or ""
+        link = entry.get("url") or ""
+        duration = entry.get("duration")
+        if not ID_RE.match(video) or len(video) != 11 or "/shorts/" in link:
+            continue
+        if isinstance(duration, (int, float)) and 0 < duration <= 61:
+            continue                                    # a short
+        if entry.get("live_status") == "is_upcoming":
+            continue                                    # a premiere or stream that has not started
+        good.append(entry)
+    return good
+
+
+def youtube_picks(settings, log):
+    count = number(settings, "youtubecount", 6)
+    if count == 0:
+        return []
+    # Mostly new uploads from the channels you subscribe to, and a few general recommendations
+    subs_wanted = min(count, number(settings, "youtubesubscount", 4)) if truthy(settings.get("youtubesubs"), True) else 0
+    per_channel = max(1, number(settings, "youtubesubsperchannel", 2))
+    chosen = []
+    seen = set()
+    if subs_wanted:
+        try:
+            counts = {}
+            for entry in youtube_feed(settings, ":ytsubs", 60):
+                channel = entry.get("channel") or entry.get("uploader") or entry.get("channel_id") or ""
+                if entry["id"] in seen or counts.get(channel, 0) >= per_channel:
+                    continue
+                counts[channel] = counts.get(channel, 0) + 1
+                seen.add(entry["id"])
+                chosen.append(entry)
+                if len(chosen) >= subs_wanted:
+                    break
+            log("youtube subscriptions: %d video(s)" % len(chosen))
+        except RuntimeError as error:
+            log("youtube subscriptions: FAILED (%s); using recommendations instead" % clean(error))
+    # the rest (all of them, when the subscriptions gave nothing) are recommendations
+    if len(chosen) < count:
+        try:
+            recommended = youtube_feed(settings, ":ytrec", count * 3)
+        except RuntimeError:
+            if not chosen:
+                raise
+            recommended = []                            # keep the subscription videos
+        for entry in recommended:
+            if len(chosen) >= count:
+                break
+            if entry["id"] not in seen:
+                seen.add(entry["id"])
+                chosen.append(entry)
+    entries = chosen
+    template = settings.get("youtubecommand") or DEFAULT_YOUTUBE_CMD
+    picks = []
+    for entry in entries:
+        video = entry.get("id") or ""
+        image = fetch_picture([("https://i.ytimg.com/vi/%s/hq720.jpg" % video, None),
+                               ("https://i.ytimg.com/vi/%s/mqdefault.jpg" % video, None)], "yt-" + video)
+        channel = entry.get("channel") or entry.get("uploader") or ""
+        hero = fetch_picture([("https://i.ytimg.com/vi/%s/maxresdefault.jpg" % video, None),
+                              ("https://i.ytimg.com/vi/%s/hq720.jpg" % video, None)], "yt-hero-" + video)
+        picks.append({
+            "title": clean(entry.get("title")) or "YouTube",
+            "subtitle": clean("YouTube · " + channel) if channel else "YouTube",
+            "cmd": template.replace("%ID%", video).replace("%TYPE%", "Video"),
+            "image": image or "",
+            "source": "youtube",
+            "hero": hero or image or "",
+            "kicker": ("YOUTUBE · " + clean(channel).upper()) if channel else "YOUTUBE",
+            "heading": clean(entry.get("title")) or "YouTube",
+            "desc": "",                                 # (no description for YouTube videos any more)
+            "ltitle": clean(channel),                   # the channel name, shown big next to the channel picture
+            "_id": video,
+            "_channel": channel_id_of(entry),
+        })
+        if len(picks) >= count:
+            break
+    # the channel pictures (one for each channel, kept in the cache)
+    if truthy(settings.get("youtubechannelpictures"), True):
+        channels = sorted({pick["_channel"] for pick in picks if pick["_channel"]})
+        notes = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            found = dict(zip(channels, pool.map(lambda channel: youtube_channel_logo(channel, notes), channels)))
+        for pick in picks:
+            pick["logo"] = found.get(pick["_channel"], "")
+        for note in notes[:6]:
+            log("channel picture: " + note)
+    return picks
+
+
+# ---------------------------------------------------------------- Jellyfin
+
+def jf_headers(settings):
+    key = settings.get("jellyfinapikey", "")
+    return {"Authorization": 'MediaBrowser Client="Couch Potato", Device="Couch Potato", DeviceId="couch-potato", '
+                             'Version="1.0", Token="%s"' % key, "Accept": "application/json"}
+
+
+def jf_json(settings, path, params=None):
+    base = settings.get("jellyfinserver", "").rstrip("/")
+    url = base + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    return json.loads(http_get(url, jf_headers(settings)))
+
+
+def jf_user_id(settings):
+    if settings.get("jellyfinuserid"):
+        return settings["jellyfinuserid"]
+    wanted = settings.get("jellyfinuser", "").lower()
+    users = jf_json(settings, "/Users")
+    for user in users:
+        if not wanted or user.get("Name", "").lower() == wanted:
+            return user["Id"]
+    raise RuntimeError("Jellyfin has no user called '%s'" % settings.get("jellyfinuser", ""))
+
+
+def jf_image_urls(settings, item):
+    base = settings.get("jellyfinserver", "").rstrip("/")
+    tags = item.get("ImageTags") or {}
+    backdrops = item.get("BackdropImageTags") or []
+    options = []
+    if item.get("Type") == "Episode":
+        if tags.get("Primary"):
+            options.append(("/Items/%s/Images/Primary" % item["Id"], tags["Primary"]))
+        if item.get("ParentThumbItemId") and item.get("ParentThumbImageTag"):
+            options.append(("/Items/%s/Images/Thumb" % item["ParentThumbItemId"], item["ParentThumbImageTag"]))
+    if tags.get("Thumb"):
+        options.append(("/Items/%s/Images/Thumb" % item["Id"], tags["Thumb"]))
+    if backdrops:
+        options.append(("/Items/%s/Images/Backdrop/0" % item["Id"], backdrops[0]))
+    if item.get("ParentBackdropItemId") and item.get("ParentBackdropImageTags"):
+        options.append(("/Items/%s/Images/Backdrop/0" % item["ParentBackdropItemId"], item["ParentBackdropImageTags"][0]))
+    if tags.get("Primary") and item.get("Type") != "Episode":
+        options.append(("/Items/%s/Images/Primary" % item["Id"], tags["Primary"]))
+    return [(base + path + "?maxWidth=640&quality=85&tag=" + tag, jf_headers(settings)) for path, tag in options], \
+        (options[0][1] if options else "none")
+
+
+def jf_hero_urls(settings, item):
+    """Big artwork for the top of the screen: the backdrop (the show's, for an episode), or the poster if HeroArt=Poster."""
+    base = settings.get("jellyfinserver", "").rstrip("/")
+    tags = item.get("ImageTags") or {}
+    options = []
+    episode = item.get("Type") == "Episode"
+    if (settings.get("jellyfinheroart") or "").lower() == "poster":
+        if episode and item.get("SeriesId") and item.get("SeriesPrimaryImageTag"):
+            options.append(("/Items/%s/Images/Primary" % item["SeriesId"], item["SeriesPrimaryImageTag"], "maxHeight=1080"))
+        elif tags.get("Primary"):
+            options.append(("/Items/%s/Images/Primary" % item["Id"], tags["Primary"], "maxHeight=1080"))
+    if episode:
+        if item.get("ParentBackdropItemId") and item.get("ParentBackdropImageTags"):
+            options.append(("/Items/%s/Images/Backdrop/0" % item["ParentBackdropItemId"], item["ParentBackdropImageTags"][0], "maxWidth=1920"))
+    elif item.get("BackdropImageTags"):
+        options.append(("/Items/%s/Images/Backdrop/0" % item["Id"], item["BackdropImageTags"][0], "maxWidth=1920"))
+    if tags.get("Thumb"):
+        options.append(("/Items/%s/Images/Thumb" % item["Id"], tags["Thumb"], "maxWidth=1920"))
+    if tags.get("Primary"):
+        options.append(("/Items/%s/Images/Primary" % item["Id"], tags["Primary"], "maxWidth=1920"))
+    urls = [(base + path + "?quality=88&tag=" + tag + "&" + size, jf_headers(settings)) for path, tag, size in options]
+    return urls, (options[0][1] if options else "none")
+
+
+def jf_logo_urls(settings, item):
+    """The logo (a picture of the title of the show or movie, with a see-through background): the show's, for an episode."""
+    base = settings.get("jellyfinserver", "").rstrip("/")
+    tags = item.get("ImageTags") or {}
+    options = []                                       # (path, tag)
+    if item.get("Type") == "Episode":
+        if item.get("ParentLogoItemId") and item.get("ParentLogoImageTag"):
+            options.append(("/Items/%s/Images/Logo" % item["ParentLogoItemId"], item["ParentLogoImageTag"]))
+        elif item.get("SeriesId") and ID_RE.match(str(item["SeriesId"])):
+            options.append(("/Items/%s/Images/Logo" % item["SeriesId"], ""))
+    elif tags.get("Logo"):
+        options.append(("/Items/%s/Images/Logo" % item["Id"], tags["Logo"]))
+    urls = [(base + path + "?maxWidth=1400&quality=90" + ("&tag=" + tag if tag else ""), jf_headers(settings)) for path, tag in options]
+    return urls, (options[0][1] or options[0][0] if options else "none")
+
+
+def jf_make_pick(settings, item, template, new):
+    """The row entry for one Jellyfin item (new: it is a recently added episode, not one you are in the middle of)."""
+    item_id = item.get("Id", "")
+    kind = item.get("Type") or "Video"
+    if not ID_RE.match(item_id) or not TYPE_RE.match(kind):
+        return None
+    parts = ["Jellyfin"]
+    episode_number = ""
+    if kind == "Episode" and item.get("IndexNumber") is not None:
+        episode_number = "S%sE%s" % (item.get("ParentIndexNumber", 1), item["IndexNumber"])
+        parts.append(episode_number)
+    percent = (item.get("UserData") or {}).get("PlayedPercentage")
+    if not new and isinstance(percent, (int, float)) and percent > 0:
+        parts.append("%d%%" % int(percent))
+    if new:
+        parts.append("New")
+    urls, tag = jf_image_urls(settings, item)
+    image = fetch_picture(urls, "jf-%s-%s" % (item_id, tag)) if urls else None
+    hero_urls, hero_tag = jf_hero_urls(settings, item)
+    hero = fetch_picture(hero_urls, "jf-hero-%s-%s-%s" % (item_id, hero_tag, settings.get("jellyfinheroart", ""))) if hero_urls else None
+    if kind == "Episode":
+        kicker = " · ".join(["JELLYFIN", clean(item.get("SeriesName")).upper()] + ([episode_number] if episode_number else []) + (["NEW"] if new else []))
+    else:
+        kicker = " · ".join(["JELLYFIN", kind.upper() if kind != "Video" else "VIDEO"] +
+                            ([str(item["ProductionYear"])] if item.get("ProductionYear") else []) +
+                            [clean(genre).upper() for genre in (item.get("Genres") or [])[:2]])
+    # The logo shows big in the place of the title, with the episode name (or a movie's tagline, or its year and genres) under it
+    logo = ""
+    ltitle = ""
+    if truthy(settings.get("jellyfinlogos"), True):
+        logo_urls, logo_tag = jf_logo_urls(settings, item)
+        logo = (fetch_picture(logo_urls, "jf-logo-%s-%s" % (item_id, logo_tag)) if logo_urls else None) or ""
+        if logo:
+            if kind == "Episode":
+                ltitle = " · ".join(([episode_number] if episode_number else []) + [clean(item.get("Name"))])
+            else:
+                taglines = item.get("Taglines") or []
+                ltitle = clean(taglines[0]) if taglines else " · ".join(
+                    ([str(item["ProductionYear"])] if item.get("ProductionYear") else []) +
+                    [clean(genre) for genre in (item.get("Genres") or [])[:2]])
+    return {
+        "logo": logo,
+        "ltitle": ltitle,
+        "title": clean(item.get("SeriesName") or item.get("Name")) or "Jellyfin",
+        "subtitle": clean(" · ".join(parts)),
+        "cmd": template.replace("%ID%", item_id).replace("%TYPE%", kind),
+        "image": image or "",
+        "source": "jellyfin",
+        "hero": hero or image or "",
+        "kicker": kicker,
+        "heading": clean(item.get("Name")) or "Jellyfin",
+        "desc": shorten(item.get("Overview"), 500),
+    }
+
+
+def days_old(stamp):
+    """How many days ago a Jellyfin time like 2026-11-30T21:15:03.1234567Z was (None if it cannot be read)."""
+    try:
+        when = time.mktime(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone      # the time is UTC
+    except ValueError:
+        return None
+    return (time.time() - when) / 86400.0
+
+
+JF_FIELDS = "ParentBackdropItemId,ParentBackdropImageTags,ParentLogoItemId,ParentLogoImageTag,Overview,ProductionYear,Genres,DateCreated,Taglines"
+
+
+def jellyfin_resume(settings, user, count):
+    """Movies and episodes in progress, newest first. Ones you last played more than JellyfinResumeDays ago are left out."""
+    max_days = number(settings, "jellyfinresumedays", 30)
+    params = {"userId": user, "limit": count * 3 if max_days else count, "mediaTypes": "Video", "enableUserData": "true",
+              "enableImageTypes": "Primary,Backdrop,Thumb", "imageTypeLimit": 1, "fields": JF_FIELDS}
+    try:
+        data = jf_json(settings, "/UserItems/Resume", params)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        data = jf_json(settings, "/Users/%s/Items/Resume" % user, params)      # older Jellyfin servers
+    items = data.get("Items") or []
+    if max_days:
+        fresh = []
+        for item in items:
+            age = days_old((item.get("UserData") or {}).get("LastPlayedDate"))
+            if age is None or age <= max_days:
+                fresh.append(item)
+        items = fresh
+    return items[:count]
+
+
+def jellyfin_new_episodes(settings, user, count, skip_ids):
+    """The newest episodes that were added to the library and that you have not watched: one per show, newest first."""
+    max_days = number(settings, "jellyfinnewdays", 14)
+    params = {"userId": user, "includeItemTypes": "Episode", "recursive": "true", "sortBy": "DateCreated",
+              "sortOrder": "Descending", "filters": "IsUnplayed", "limit": 60, "enableUserData": "true",
+              "enableImageTypes": "Primary,Backdrop,Thumb", "imageTypeLimit": 1, "fields": JF_FIELDS}
+    data = jf_json(settings, "/Items", params)
+    chosen = []
+    shows = set()
+    for item in data.get("Items") or []:
+        age = days_old(item.get("DateCreated"))
+        if max_days and age is not None and age > max_days:
+            break                                       # newest first: everything after this is older still
+        show = item.get("SeriesId") or item.get("Id")
+        if item.get("Id") in skip_ids or show in shows:
+            continue
+        shows.add(show)
+        chosen.append(item)
+        if len(chosen) >= count:
+            break
+    return chosen
+
+
+def jellyfin_picks(settings, log):
+    count = number(settings, "jellyfincount", 6)
+    new_count = number(settings, "jellyfinnewcount", 4) if truthy(settings.get("jellyfinnew"), True) else 0
+    if count == 0 and new_count == 0:
+        return []
+    if not settings.get("jellyfinserver") or not settings.get("jellyfinapikey"):
+        raise RuntimeError("JellyfinServer and JellyfinApiKey are not set in [TopPicks]")
+    user = jf_user_id(settings)
+    template = settings.get("jellyfincommand") or DEFAULT_JELLYFIN_CMD
+    resume = jellyfin_resume(settings, user, count) if count else []
+    new = jellyfin_new_episodes(settings, user, new_count, {item.get("Id") for item in resume}) if new_count else []
+    picks = []
+    for items, is_new in ((resume, False), (new, True)):
+        for item in items:
+            pick = jf_make_pick(settings, item, template, is_new)
+            if pick:
+                picks.append(pick)
+    log("jellyfin: %d in progress, %d new" % (len(resume), len(new)))
+    return picks
+
+
+# ---------------------------------------------------------------- fetch: the main job
+
+def read_old(path):
+    old = []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                cells = line.rstrip("\n").split("\t")
+                if len(cells) >= 5:
+                    cells += [""] * (len(COLUMNS) - len(cells))
+                    old.append(dict(zip(COLUMNS, cells)))
+    except OSError:
+        pass
+    return old
+
+
+def interleave(first, second):
+    merged = []
+    for k in range(max(len(first), len(second))):
+        if k < len(first):
+            merged.append(first[k])
+        if k < len(second):
+            merged.append(second[k])
+    return merged
+
+
+def fetch():
+    os.makedirs(cache_dir(), exist_ok=True)
+    lock = open(os.path.join(cache_dir(), "picks.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0                                        # another run is busy already
+    settings = read_settings()
+    log = Log()
+    path = os.path.join(cache_dir(), "picks.tsv")
+    old = read_old(path)
+    results = {}
+    for name, enabled, job in (("jellyfin", truthy(settings.get("jellyfin"), True), jellyfin_picks),
+                               ("youtube", truthy(settings.get("youtube"), True), youtube_picks)):
+        if not enabled:
+            results[name] = []
+            continue
+        try:
+            results[name] = job(settings, log)
+            log("%s: %d item(s)" % (name, len(results[name])))
+        except (RuntimeError, urllib.error.URLError, OSError, ValueError, KeyError) as error:
+            log("%s: FAILED (%s); keeping the previous items" % (name, clean(error)))
+            results[name] = [pick for pick in old if pick["source"] == name]
+    order = (settings.get("mix") or "alternate").lower()
+    if order == "youtubefirst":
+        picks = results["youtube"] + results["jellyfin"]
+    elif order == "jellyfinfirst":
+        picks = results["jellyfin"] + results["youtube"]
+    else:
+        picks = interleave(results["jellyfin"], results["youtube"])
+    with open(path + ".tmp", "w", encoding="utf-8") as handle:
+        for pick in picks:
+            handle.write("\t".join(clean(pick.get(key, "")) if key != "cmd" else pick[key].replace("\t", " ").replace("\n", " ")
+                                   for key in COLUMNS) + "\n")
+    os.replace(path + ".tmp", path)
+    # forget pictures that no tile uses any more
+    used = {pick[key] for pick in picks for key in ("image", "hero", "logo") if pick.get(key)}
+    folder = os.path.join(cache_dir(), "img")
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        full = os.path.join(folder, name)
+        if full not in used and time.time() - os.path.getmtime(full) > 86400:
+            try:
+                os.remove(full)
+            except OSError:
+                pass
+    wanted = {pick.get("_id") + ".txt" for pick in picks if pick.get("_id")}
+    folder = os.path.join(cache_dir(), "desc")
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        if name not in wanted and time.time() - os.path.getmtime(os.path.join(folder, name)) > 7 * 86400:
+            try:
+                os.remove(os.path.join(folder, name))
+            except OSError:
+                pass
+    log.save()
+    return 0
+
+
+# ---------------------------------------------------------------- Kodi
+
+class Kodi:
+    def __init__(self, settings):
+        host = settings.get("kodihost", "localhost")
+        port = settings.get("kodiport", "8080")
+        self.url = "http://%s:%s/jsonrpc" % (host, port)
+        self.headers = {"Content-Type": "application/json"}
+        if settings.get("kodiuser"):
+            token = b64encode(("%s:%s" % (settings["kodiuser"], settings.get("kodipassword", ""))).encode()).decode()
+            self.headers["Authorization"] = "Basic " + token
+        self.counter = 0
+
+    def call(self, method, params=None, timeout=30):
+        self.counter += 1
+        body = {"jsonrpc": "2.0", "method": method, "id": self.counter}
+        if params is not None:
+            body["params"] = params
+        request = urllib.request.Request(self.url, json.dumps(body).encode(), self.headers)
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            answer = json.loads(response.read())
+        if "error" in answer:
+            raise RuntimeError("Kodi: " + clean(answer["error"].get("message")))
+        return answer.get("result")
+
+    def alive(self):
+        try:
+            return self.call("JSONRPC.Ping", timeout=3) == "pong"
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+    def refuses_login(self):
+        """True if Kodi is there but does not accept the KodiUser / KodiPassword."""
+        try:
+            self.call("JSONRPC.Ping", timeout=3)
+        except urllib.error.HTTPError as error:
+            return error.code in (401, 403)
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return False
+
+
+def find_in_library(kodi, item_id, kind):
+    """The id Kodi has for a Jellyfin item (the Jellyfin add-on writes the Jellyfin id into the item's path)."""
+    wanted = item_id.replace("-", "").lower()
+    lookups = []
+    if kind in ("Movie", "Video"):
+        lookups.append(("VideoLibrary.GetMovies", "movies", "movieid"))
+    if kind in ("Episode", "Video"):
+        lookups.append(("VideoLibrary.GetEpisodes", "episodes", "episodeid"))
+    if kind not in ("Movie", "Episode", "Video"):
+        lookups = [("VideoLibrary.GetMovies", "movies", "movieid"), ("VideoLibrary.GetEpisodes", "episodes", "episodeid")]
+    for method, listing, field in lookups:
+        result = kodi.call(method, {"properties": ["file"]}, timeout=60) or {}
+        for entry in result.get(listing) or []:
+            if wanted in (entry.get("file") or "").replace("-", "").lower():
+                return field, entry[field]
+    return None
+
+
+def open_item(kodi, item):
+    try:
+        kodi.call("Player.Open", {"item": item, "options": {"resume": True}})
+    except RuntimeError:
+        kodi.call("Player.Open", {"item": item})            # an older Kodi does not know "resume"
+
+
+def open_stream(kodi, settings, item_id):
+    base = settings.get("jellyfinserver", "").rstrip("/")
+    key = settings.get("jellyfinapikey", "")
+    seconds = 0
+    try:
+        user = jf_user_id(settings)
+        data = jf_json(settings, "/Users/%s/Items/%s" % (user, item_id))
+        seconds = int(((data.get("UserData") or {}).get("PlaybackPositionTicks") or 0) / 10_000_000)
+    except (RuntimeError, urllib.error.URLError, OSError, ValueError, KeyError):
+        pass
+    url = "%s/Videos/%s/stream?static=true&api_key=%s" % (base, item_id, urllib.parse.quote(key))
+    kodi.call("Player.Open", {"item": {"file": url}})
+    if seconds > 10:
+        for _ in range(30):
+            players = kodi.call("Player.GetActivePlayers") or []
+            if players:
+                kodi.call("Player.Seek", {"playerid": players[0]["playerid"], "value": {"time": {
+                    "hours": seconds // 3600, "minutes": seconds // 60 % 60, "seconds": seconds % 60, "milliseconds": 0}}})
+                return
+            time.sleep(1)
+
+
+def refresh_soon():
+    """Look for new picks in a few seconds (what you just watched has been sent to Jellyfin by then), without making the launcher wait."""
+    try:
+        subprocess.Popen(["sh", "-c", 'sleep 6; exec "$0"', SELF], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        pass
+
+
+def play_kodi(item_id, kind):
+    settings = read_settings()
+    log = Log()
+    if not ID_RE.match(item_id):
+        print("not a Jellyfin id: " + item_id, file=sys.stderr)
+        return 2
+    kodi = Kodi(settings)
+    process = None
+    try:
+        if not kodi.alive():
+            if kodi.refuses_login():
+                raise RuntimeError("Kodi is running but refused the login: check KodiUser and KodiPassword in [TopPicks] (they must match Kodi's web server settings)")
+            command = shlex.split(settings.get("kodicommand") or "kodi")
+            try:
+                process = subprocess.Popen(command)
+            except OSError:
+                raise RuntimeError("Kodi is not answering on %s and could not be started: '%s' was not found. Set KodiCommand in [TopPicks] (for the Flatpak: flatpak run tv.kodi.Kodi)" % (kodi.url, command[0]))
+            for _ in range(120):
+                if kodi.alive():
+                    break
+                if process.poll() is not None:
+                    raise RuntimeError("Kodi closed while starting")
+                time.sleep(1)
+            else:
+                raise RuntimeError("Kodi did not answer: is 'Allow remote control via HTTP' on (Settings > Services > Control)?")
+        opened = False
+        if (settings.get("kodimethod") or "library").lower() != "stream":
+            found = find_in_library(kodi, item_id, kind)
+            if found:
+                open_item(kodi, {found[0]: found[1]})
+                opened = True
+            else:
+                log("not in Kodi's library, playing the stream instead")
+        if not opened:
+            open_stream(kodi, settings, item_id)
+    except (RuntimeError, OSError, ValueError, urllib.error.URLError) as error:
+        log("FAILED: " + clean(error))
+        log.save()
+        print(clean(error), file=sys.stderr)
+        return 1
+    log.save()
+    # Stay until Kodi is closed, so the launcher knows the app is still running
+    if process is not None:
+        process.wait()
+    else:
+        misses = 0
+        while misses < 2:
+            time.sleep(3)
+            misses = 0 if kodi.alive() else misses + 1
+    refresh_soon()
+    return 0
+
+
+# the program to start, its extra options and the name its process has (so we can wait until it is closed)
+BROWSERS = {
+    "firefox": (["firefox"], [], "firefox"),
+    "chrome": (["google-chrome-stable"], ["--autoplay-policy=no-user-gesture-required"], "chrome"),
+    "chromium": (["chromium"], ["--autoplay-policy=no-user-gesture-required"], "chromium"),
+    "brave": (["brave"], ["--autoplay-policy=no-user-gesture-required"], "brave"),
+    "vivaldi": (["vivaldi-stable"], ["--autoplay-policy=no-user-gesture-required"], "vivaldi-bin"),
+    "edge": (["microsoft-edge-stable"], ["--autoplay-policy=no-user-gesture-required"], "msedge"),
+    "opera": (["opera"], ["--autoplay-policy=no-user-gesture-required"], "opera"),
+}
+
+
+def running(name):
+    try:
+        return subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), name], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+KIOSK_AGENT = "Mozilla/5.0 (PS4; Leanback Shell) Cobalt/26.lts.0-qa; compatible;"
+
+
+def youtube_windows():
+    """The ids of open windows whose title starts with "YouTube" (the YouTube TV window). Needs wmctrl."""
+    try:
+        done = subprocess.run(["wmctrl", "-l"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None                                     # no wmctrl: we cannot look at windows
+    found = []
+    for line in done.stdout.splitlines():
+        cells = line.split(None, 3)
+        if len(cells) == 4 and cells[3].strip().lower().startswith("youtube"):
+            found.append(cells[0])
+    return found
+
+
+def play_youtube_kiosk(video, settings):
+    """YouTube TV (Leanback) in a kiosk window, the way a TV opens it."""
+    url = "https://www.youtube.com/tv#/watch?v=%s" % video
+    program = shlex.split(settings.get("youtubekioskcommand") or "chromium")
+    # an earlier YouTube TV window is closed, so the new video replaces it
+    old = youtube_windows()
+    for window in old or []:
+        subprocess.run(["wmctrl", "-i", "-c", window], capture_output=True)
+    for _ in range(6 if old else 0):
+        time.sleep(0.5)
+        if not youtube_windows():
+            break
+    command = program + ["--kiosk", "--app=" + url, "--user-agent=" + KIOSK_AGENT,
+                         "--force-color-profile=srgb", "--autoplay-policy=no-user-gesture-required"]
+    try:
+        process = subprocess.Popen(command)
+    except OSError as error:
+        print("could not start %s: %s (set YouTubeKioskCommand in [TopPicks])" % (program[0], clean(error)), file=sys.stderr)
+        return 1
+    # Stay until the window is closed, so the launcher knows the app is still running
+    time.sleep(4)
+    if process.poll() is None:
+        process.wait()                                  # a fresh browser: it ends when the window is closed
+        return 0
+    # The browser handed the page to a copy that was already running: wait for the window instead
+    for _ in range(20):
+        windows = youtube_windows()
+        if windows:
+            break
+        if windows is None:
+            return 0                                    # no wmctrl, so we cannot tell: do not keep the launcher blank
+        time.sleep(1)
+    while youtube_windows():
+        time.sleep(2)
+    return 0
+
+
+def play_youtube(video):
+    settings = read_settings()
+    if not ID_RE.match(video):
+        print("not a YouTube id: " + video, file=sys.stderr)
+        return 2
+    if settings.get("youtubeopen"):                     # your own command
+        url = "https://www.youtube.com/watch?v=%s&autoplay=1" % video
+        try:
+            process = subprocess.Popen(shlex.split(settings["youtubeopen"].replace("%URL%", url).replace("%ID%", video)))
+        except OSError as error:
+            print("could not start the command: " + clean(error), file=sys.stderr)
+            return 1
+        process.wait()
+        return 0
+    if (settings.get("youtubemode") or "kiosk").lower() != "browser":
+        return play_youtube_kiosk(video, settings)
+    url = "https://www.youtube.com/watch?v=%s&autoplay=1" % video
+    program, options, name = BROWSERS.get((settings.get("youtubebrowser") or "").lower(), (["xdg-open"], [], None))
+    try:
+        process = subprocess.Popen(program + options + [url])
+    except OSError as error:
+        print("could not start the browser: " + clean(error), file=sys.stderr)
+        return 1
+    # Stay until the browser is closed, so the launcher knows the app is still running
+    if name is None:
+        process.wait()
+        return 0
+    time.sleep(4)
+    while running(name):
+        time.sleep(2)
+    return 0
+
+
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "play-youtube":
+        return play_youtube(argv[2])
+    if len(argv) >= 3 and argv[1] == "play-kodi":
+        return play_kodi(argv[2], argv[3] if len(argv) > 3 else "Video")
+    if len(argv) > 1 and argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    return fetch()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -226,6 +226,7 @@ typedef struct entry {
     char           *bg_image;          // this tile's own background picture (NULL = follow [Tiles])
     SDL_Texture    *tile_bg;           // rounded rectangle behind the icon
     SDL_Texture    *tile_bg_focus;     // the same, a little bigger, for when the tile is selected (made when first needed)
+    int             tile_bg_focus_pad; // how much bigger (in pixels) tile_bg_focus was made: the highlight grows and shrinks in steps
     SDL_Texture    *icon_shadow;       // the blurred shadow of the icon (NULL: no shadow)
     int            shadow_icon_w;      // the width the icon had when the shadow was made
     int            shadow_margin;      // how much bigger the shadow picture is than the icon, on every side
@@ -399,6 +400,20 @@ typedef struct {
     int recent_count;                  // how many tiles the Recent row shows (0 = no Recent row)
     char *favorites_title;             // the name shown above the Favorites row, NULL means "Favorites"
     char *recent_title;                // the name shown above the Recent row, NULL means "Recent"
+    int picks_tile_width_pct;          // [TopPicks] TileWidthPercent: the width of its tiles as a percent of the standard width
+    int picks_tile_height_pct;         // [TopPicks] TileHeightPercent: the height as a percent, 0 means 16:9 from the width
+    int picks_tile_radius_pct;         // [TopPicks] TileCornerRadius: the corner radius, -1 means the same as [Tiles]
+    int picks_logo_size_pct;           // [TopPicks] LogoSize: how big the logo above the Jellyfin artwork is, in percent of the standard size
+    int picks_name_size_pct;           // [TopPicks] TileNameSize: size of the names under the tiles, -1 means the same as [Tiles]
+    int picks_subtitle_size_pct;       // [TopPicks] TileSubtitleSize: the same for the small text under the names
+    int picks_hero_height_pct;         // [TopPicks] HeroHeight: how far down the screen the artwork reaches before it has faded away, in percent
+    int picks_hero_opacity;            // [TopPicks] HeroOpacity: how solid the big artwork is, 0 to 100
+    int picks_hero_fade;               // [TopPicks] HeroFade: how much of the artwork fades into the wallpaper, 0 to 100
+    bool picks_hero;                   // [TopPicks] Hero: big artwork above the row for the highlighted pick
+    bool picks_enabled;                // [TopPicks] Enabled: show the Top Picks row (YouTube and Jellyfin suggestions)
+    int picks_refresh_minutes;         // how often the helper looks for new picks
+    char *picks_title;                 // the name shown above the Top Picks row, NULL means "Top Picks for You"
+    char *picks_helper;                // the command that fetches the picks, NULL means couch-potato-picks
     SDL_Color tile_color;              // default tile color
     int tile_bg_type;                  // what the tile backgrounds are made of: TILE_BG_COLOR, TILE_BG_GRADIENT or TILE_BG_IMAGE
     SDL_Color tile_grad1;              // the gradient's first and second color
@@ -424,6 +439,9 @@ typedef struct {
     TextAlign tile_title_align;        // where an app's name sits under its tile
     TextAlign tile_subtitle_align;     // the same for the small text under the name
     int tile_radius_pct;               // how round the tile's corners are, as a percent of the tile's height
+    int tile_name_size_pct;            // [Tiles] NameSize: size of the names under the tiles, in percent of the standard size
+    int tile_subtitle_size_pct;        // [Tiles] SubtitleSize: the same for the small text under the names
+    int row_title_size_pct;            // [Rows] RowTitleSize: size of the row names, in percent of the standard size
     char *vpn_mode;                   // [Network] Vpn: NULL or Auto (look for one), Off, or the name of one
     char *vpn_name;                   // what to call the VPN on screen (NULL: the name of the program)
     char *vpn_connection;             // the NetworkManager connection to use (NULL: the first VPN there)

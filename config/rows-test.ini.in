@@ -8,7 +8,7 @@
 #     YOUR CONTENT   [General]  [Rows]  [Tiles]  and your row sections ([Gaming] [Video] [System])
 #     LOOK           [Appearance]  [Wallpaper]  [Shadows]  [Animations]  [Sound]
 #     TOP OF SCREEN  [Header]  [Clock]  [Weather]
-#     EXTRAS         [Network]  [Screensaver]  [Regional]
+#     EXTRAS         [TopPicks]  [Network]  [Screensaver]  [Regional]
 #     CONTROLS       [Hotkeys]  [Gamepad]
 #
 #  PATHS: anywhere a file is asked for (wallpaper, icons, fonts, sounds) you can write
@@ -58,6 +58,7 @@ OnLaunch=Blank
 #                  To take an app out of it: highlight it, press B (keyboard) or the right
 #                  shoulder button (controller), and choose "Remove from Recent".
 #  RecentTitle     the name shown above the Recent row
+#  RowTitleSize    how big the row names are, in percent of the standard size (30 to 300, default 100)
 #  FavoritesTitle  the name shown above the Favorites row. There is no Favorites section:
 #                  the row appears once you add an app. Highlight an app, press B (keyboard) or
 #                  the right shoulder button (controller), and choose "Add to Favorites".
@@ -69,6 +70,7 @@ Row3=System
 RecentCount=8
 RecentTitle=Recent
 #FavoritesTitle=Favorites
+#RowTitleSize=100
 
 
 # ======================================================================================
@@ -85,6 +87,9 @@ RecentTitle=Recent
 #                  Height differ.
 #  CornerRadius    how round square tiles are, as a percent of their height: 0 is sharp,
 #                  4 is standard, 50 is a pill
+#  NameSize        how big the app names under the tiles are, in percent of the standard size
+#                  (30 to 300, default 100)
+#  SubtitleSize    the same for the small text under the names (30 to 300, default 100)
 #  TitleAlign      where an app's name sits under its tile: Left, Center or Right
 #  SubtitleAlign   the same for the small text under the name
 [Tiles]
@@ -109,6 +114,8 @@ BackgroundShape=Square
 CornerRadius=4
 TitleAlign=Left
 SubtitleAlign=Left
+#NameSize=100
+#SubtitleSize=100
 
 
 # ======================================================================================
@@ -579,3 +586,122 @@ ButtonBack=:edit
 #BackupDocker=~/scripts/backup-docker.sh
 #BackupSystem=~/scripts/backup-system.sh
 #UpdateSystem=~/scripts/update-system.sh
+
+
+# ======================================================================================
+#  [TopPicks]  - a "Top Picks for You" row: YouTube videos from your recommendations and the
+#                movies and shows you are in the middle of on Jellyfin, and new episodes
+# ======================================================================================
+#  It is the very first row, above Recent and Favorites, with a picture on every tile. Pressing a tile
+#  opens the video in your web browser (YouTube) or plays it in Kodi (Jellyfin).
+#  A small helper program, couch-potato-picks, fetches the picks in the background when the
+#  launcher starts and every RefreshMinutes. What it found last time is shown straight away.
+#  If something does not show up, read ~/.cache/couch-potato/picks/picks.log
+#
+#  Enabled         true turns the row on (it is off until you do)
+#  RefreshMinutes  how often to look for new picks (5 or more)
+#  Title           the name shown above the row (default: Top Picks for You)
+#  Mix             alternate (one of each in turn), YouTubeFirst or JellyfinFirst
+#  Hero            true shows big artwork above the row for the highlighted pick: the video's
+#                  picture, title and description. It fades into your wallpaper, and the rows
+#                  above make room for it. Highlight anything else and the wallpaper is as usual.
+#                  false turns it off.
+#  TileWidthPercent   the width of the Top Picks tiles as a percent of the standard tile width
+#                     (40 to 250, default 125). They are bigger than the tiles of your apps, so
+#                     that they stand out. The other rows keep the size from [Tiles].
+#  TileHeightPercent  the height, as a percent of the standard height. The default, 0, makes the
+#                     tiles 16:9 whatever the width is, which fits video thumbnails exactly.
+#  TileCornerRadius   how round the corners are, 0 to 50 (-1, the default, is the same as [Tiles])
+#  TileNameSize       how big the names under the tiles are, in percent of the standard size (30 to 300;
+#                     -1, the default, is the same as NameSize in [Tiles])
+#  TileSubtitleSize   the same for the small text under the names (-1 is the same as SubtitleSize in [Tiles])
+#  HeroHeight      how far down the screen the artwork reaches, in percent of the screen height,
+#                  before it has faded away completely (20 to 100, default 53: about the middle).
+#                  Try 75 to let it fade out lower down, behind the tiles.
+#  LogoSize        how big the logo of a Jellyfin show or movie is above the artwork, in percent of the
+#                  standard size (30 to 200, default 100; about 125 fills all the space there is)
+#  HeroOpacity     how solid the big artwork is, 0 (invisible) to 100 (fully solid, the default)
+#  HeroFade        how much of it fades into your wallpaper, 0 to 100 (default 60).
+#                  100 fades a lot (the bottom half and the left side), 0 only fades the very
+#                  bottom edge. Lower it if the artwork looks too see-through.
+#
+#  YouTube (needs the yt-dlp program; install it with your package manager)
+#    YouTube         false leaves YouTube out
+#    YouTubeCount    how many videos (0 to 16)
+#    YouTubeSubs     true (the default) fills most of the YouTube spots with the newest uploads of the
+#                    channels you subscribe to (needs YouTubeBrowser or YouTubeCookies, to know who you are)
+#    YouTubeSubsCount  how many of the YouTubeCount videos are from your subscriptions (default 4); the
+#                    rest are general recommendations. If your subscriptions cannot be read, all of them
+#                    are recommendations. YouTube does not tell us what you already watched.
+#    YouTubeSubsPerChannel  at most this many videos from one channel (default 2), so a channel that
+#                    uploads a lot does not fill the row
+#    Heroes          (no longer used: YouTube videos have no description on the big artwork)
+#    YouTubeChannelPictures  true (the default) shows the round picture of the channel next to its name
+#                    above the artwork; false leaves it out
+#    YouTubeBrowser  the browser you are signed in to YouTube with: firefox, chrome, chromium,
+#                    brave, vivaldi, edge or opera. Your recommendations are read from its
+#                    sign-in, so be signed in there. (It opens the videos only in Browser mode.)
+#    YouTubeMode     Kiosk (the default) opens the video in the full screen YouTube TV window,
+#                    like a TV does. Browser opens it in a normal browser window instead.
+#                    Kiosk mode needs chromium, and uses wmctrl (if installed) to replace a
+#                    YouTube TV window that is already open.
+#    YouTubeKioskCommand  (optional) the browser program for Kiosk mode (default: chromium)
+#    YouTubeCookies  (optional) a cookies.txt file instead of a browser
+#    YouTubeOpen     (optional) your own command to open a video, like  mybrowser %URL%
+#                    (when set, it is used instead of both modes)
+#    YtDlp           (optional) the full path to yt-dlp if it is not on the PATH
+#
+#  Jellyfin (make an API key in Jellyfin: Dashboard > API Keys)
+#    Jellyfin        false leaves Jellyfin out
+#    JellyfinServer  like http://192.168.1.20:8096
+#    JellyfinApiKey  the key
+#    JellyfinUser    your Jellyfin user name (the first user is used if you leave it out)
+#    JellyfinCount   how many in-progress items (movies and episodes you are in the middle of), 0 to 16
+#    JellyfinResumeDays  leave out in-progress items that you last played more than this many days
+#                    ago (default 30, 0 for no limit)
+#    JellyfinNew     false leaves out the new episodes (below)
+#    JellyfinNewCount  how many recently added episodes you have not watched yet, 0 to 16 (default 4).
+#                    One per show, the newest first. They say "New" under the picture.
+#    JellyfinNewDays only episodes added in the last this many days (default 14, 0 for no limit)
+#    JellyfinHeroArt Backdrop (the wide artwork, the default) or Poster, for the big artwork
+#    JellyfinLogos   true (the default) shows the logo of the show or movie (from Jellyfin) as the big
+#                    title above the artwork, with the episode name and the description under it.
+#                    Items without a logo in Jellyfin keep the normal text title. false: never use logos.
+#
+#  Kodi (plays the Jellyfin items; install the Jellyfin add-on in Kodi, and in Kodi turn on
+#        Settings > Services > Control > "Allow remote control via HTTP")
+#    KodiHost / KodiPort    where Kodi listens (localhost and 8080)
+#    KodiUser / KodiPassword  only if you gave Kodi's web server a password
+#    KodiCommand     how to start Kodi when it is not running (default: kodi)
+#    KodiMethod      library (find the item in Kodi's library first, the default) or stream
+[TopPicks]
+#Enabled=true
+#RefreshMinutes=30
+#Mix=alternate
+#TileWidthPercent=125
+#TileHeightPercent=0
+#TileCornerRadius=-1
+#TileNameSize=-1
+#TileSubtitleSize=-1
+#Hero=true
+#HeroHeight=53
+#HeroOpacity=100
+#LogoSize=100
+#HeroFade=60
+#YouTube=true
+#YouTubeCount=6
+#YouTubeSubs=true
+#YouTubeSubsCount=4
+#YouTubeSubsPerChannel=2
+#YouTubeBrowser=firefox
+#Jellyfin=true
+#JellyfinServer=http://192.168.1.20:8096
+#JellyfinApiKey=
+#JellyfinUser=
+#JellyfinCount=6
+#JellyfinResumeDays=30
+#JellyfinNew=true
+#JellyfinNewCount=4
+#JellyfinNewDays=14
+#KodiHost=localhost
+#KodiPort=8080

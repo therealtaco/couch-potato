@@ -9,6 +9,9 @@ arch=('x86_64')
 license=('Unlicense')
 depends=('sdl2' 'sdl2_image' 'sdl2_ttf' 'sdl2_mixer' 'ffmpeg' 'libinih')
 makedepends=('cmake')
+optdepends=('python: the Top Picks row (YouTube and Jellyfin suggestions)'
+            'yt-dlp: YouTube suggestions in the Top Picks row'
+            'kodi: plays the Jellyfin items of the Top Picks row')
 
 build() {
     if [ -z "$COUCH_POTATO_SRC" ]; then

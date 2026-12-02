@@ -544,6 +544,10 @@ static void parse_tiles_option(const char *name, const char *value)
     }
     else if (MATCH(name, "CornerRadius"))
         parse_number("Tiles", name, value, 0, 50, &config.tile_radius_pct);
+    else if (MATCH(name, "NameSize"))
+        parse_number("Tiles", name, value, 30, 300, &config.tile_name_size_pct);
+    else if (MATCH(name, "SubtitleSize"))
+        parse_number("Tiles", name, value, 30, 300, &config.tile_subtitle_size_pct);
     else if (MATCH(name, "Opacity"))
         parse_number("Tiles", name, value, 0, 100, &config.tile_opacity_pct);
     else
@@ -784,6 +788,49 @@ static void parse_side_menu_option(const char *name, const char *value)
     log_error("Unknown [SideMenu] setting '%s'", name);
 }
 
+// [TopPicks]: the row of YouTube and Jellyfin suggestions. The helper script reads the rest of this section itself.
+static void parse_toppicks_option(const char *name, const char *value)
+{
+    if (MATCH(name, "Enabled"))
+        convert_bool(value, &config.picks_enabled);
+    else if (MATCH(name, "Hero"))
+        convert_bool(value, &config.picks_hero);
+    else if (MATCH(name, "TileWidthPercent"))
+        parse_number("TopPicks", name, value, 40, 250, &config.picks_tile_width_pct);
+    else if (MATCH(name, "TileHeightPercent"))
+        parse_number("TopPicks", name, value, 0, 250, &config.picks_tile_height_pct);
+    else if (MATCH(name, "TileCornerRadius"))
+        parse_number("TopPicks", name, value, -1, 50, &config.picks_tile_radius_pct);
+    else if (MATCH(name, "LogoSize"))
+        parse_number("TopPicks", name, value, 30, 200, &config.picks_logo_size_pct);
+    else if (MATCH(name, "TileNameSize"))
+        parse_number("TopPicks", name, value, -1, 300, &config.picks_name_size_pct);
+    else if (MATCH(name, "TileSubtitleSize"))
+        parse_number("TopPicks", name, value, -1, 300, &config.picks_subtitle_size_pct);
+    else if (MATCH(name, "HeroHeight"))
+        parse_number("TopPicks", name, value, 20, 100, &config.picks_hero_height_pct);
+    else if (MATCH(name, "HeroOpacity"))
+        parse_number("TopPicks", name, value, 0, 100, &config.picks_hero_opacity);
+    else if (MATCH(name, "HeroFade"))
+        parse_number("TopPicks", name, value, 0, 100, &config.picks_hero_fade);
+    else if (MATCH(name, "RefreshMinutes"))
+        parse_number("TopPicks", name, value, 5, 1440, &config.picks_refresh_minutes);
+    else if (MATCH(name, "Title")) {
+        char *copy = strdup(value);
+        if (copy != NULL) {
+            free(config.picks_title);
+            config.picks_title = copy;
+        }
+    }
+    else if (MATCH(name, "Helper")) {
+        char *copy = strdup(value);
+        if (copy != NULL) {
+            free(config.picks_helper);
+            config.picks_helper = copy;
+        }
+    }
+}
+
 static void parse_sound_option(const char *name, const char *value)
 {
     if (MATCH(name, "Enabled"))
@@ -895,6 +942,8 @@ static void parse_rows_option(const char *name, const char *value)
         config.row_names = tmp;
         config.row_names[config.num_row_names++] = strdup(value);
     }
+    else if (MATCH(name, "RowTitleSize"))
+        parse_number("Rows", name, value, 30, 300, &config.row_title_size_pct);
     else if (MATCH(name, "RecentCount")) {
         char *end = NULL;
         long count = strtol(value, &end, 10);
@@ -1315,6 +1364,8 @@ int config_handler(void *user, const char *section, const char *name, const char
         parse_sound_option(name, value);
     else if (MATCH(section, "SideMenu"))
         parse_side_menu_option(name, value);
+    else if (MATCH(section, "TopPicks"))
+        parse_toppicks_option(name, value);
     else if (MATCH(section, "Shadows"))
         parse_shadows_option(name, value);
     else if (MATCH(section, "Animations"))

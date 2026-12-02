@@ -6,3 +6,8 @@ build/
 *.pkg.tar.*
 pkg/
 packaging/arch/src/
+
+# backups made by the milestone installers
+*.before-m*
+build/
+apply_m*.py

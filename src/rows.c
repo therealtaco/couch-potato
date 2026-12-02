@@ -22,10 +22,16 @@
 #include "lang.h"
 #include "wallpaper.h"
 #include <time.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#endif
 #include "layout.h"
 #include "applist.h"
 #include "recent.h"
-#include "recent.h"
+#include "herofx.h"
 
 extern Config config;
 extern Geometry geo;
@@ -88,7 +94,7 @@ typedef struct {
 } Row;
 
 // ---- The Recent row ----
-// It is rows[0] while it is shown. Its tiles are copies of the tiles of the apps you started, newest first.
+// It is the first row (the second, if the Top Picks row is shown). Its tiles are copies of the tiles of the apps you started, newest first.
 // It is not in config.ini, and the pencil button leaves it alone.
 #define RECENT_NAME "Recent"
 static Entry recent_pool[RECENT_KEEP];
@@ -110,6 +116,52 @@ static char fav_file[1024];
 static bool fav_file_ok = false;
 static bool fav_allowed = true;         // false if your config.ini has its own row called Favorites
 
+// ---- The Top Picks row ----
+// Optional: it only exists while the helper (couch-potato-picks) has found something to show: videos from your YouTube
+// recommendations and the movies and shows you are in the middle of on Jellyfin. It is always the very first row, above Recent,
+// is not in config.ini, and the pencil button leaves it alone. Turned on with Enabled=true in [TopPicks].
+#define PICKS_MAX 16
+#define PICKS_NAME "Top Picks for You"
+// What the big artwork above the row shows for a pick (made the first time the pick is highlighted)
+typedef struct {
+    char *hero, *kicker, *heading, *desc;
+    char *logo, *ltitle;                            // Jellyfin: the picture of the title of the show or movie, and the line that goes under it
+    SDL_Texture *art, *kicker_tex, *heading_tex, *desc_tex, *logo_tex;
+    SDL_Rect kicker_rect, heading_rect, desc_rect, logo_rect;     // (logo_rect is the size of the picture itself)
+    bool built;
+    bool logo_mode;                                 // the logo is shown big, then the episode name and the description
+    bool youtube;                                   // a YouTube video: the channel picture and name, then the title (no description)
+} PickInfo;
+static PickInfo picks_info[2][PICKS_MAX];
+static int hero_w, hero_h, hero_text_w, hero_text_left, hero_text_bottom;
+static int hero_logo_top, hero_logo_bottom, hero_logo_maxw, hero_ltitle_y, hero_ldesc_y;      // the layout with a logo
+static int hero_slot_top, hero_slot_bottom;                  // the space between the small line and the description: the title is centered in it
+static int hero_kicker_y, hero_heading_y, hero_desc_y;       // where the three texts start: fixed, so they never move up and down with the length of the description
+static TextInfo hero_kicker_info, hero_heading_info, hero_desc_info;
+static int hero_avatar_d;                      // the size of the round channel picture of a YouTube video
+static TextInfo hero_chan_info, hero_heading_mid_info;     // the channel name, and the title when it needs two lines (YouTube)
+static TextInfo hero_title_info;               // the episode name (or tagline) under a logo
+static TextInfo hero_heading_small_info;      // the title in a smaller size, for a title that is too long for one line
+static SDL_Color hero_shadow = { 0, 0, 0, 190 };
+static int hero_idx = -1;                  // the pick whose artwork is shown (-1: none, the wallpaper shows as usual)
+static int hero_old = -1;                  // the one that is fading out
+static float hero_t = 1.0F;                // 0 to 1: how far the change between them has come
+static float hero_vis = 0.0F;              // 0 to 1: how much of the screen the artwork has taken (the rows above make room)
+#define HERO_FADE_MS 350.0F
+static Entry picks_pool[2][PICKS_MAX];     // two sets: the one on screen stays valid while the next one is made
+static int picks_n[2];
+static int picks_cur = 0;
+static Menu picks_menu;
+static bool picks_shown = false;
+static bool force_tile_bg = false;
+static char picks_file[1024];
+static long picks_mtime = -1;
+static Uint32 picks_next_run = 0;
+static Uint32 picks_next_check = 0;
+#ifndef _WIN32
+static pid_t picks_child = 0;
+#endif
+
 static struct {
     int margin_x;
     int tile_w;
@@ -118,6 +170,7 @@ static struct {
     int radius;
     int pad;
     int title_to_tiles;
+    int title_dy;                  // a smaller row name is moved down by this much, so it stays as close to the tiles as the standard one
     int tiles_to_name;
     int pitch;
     int focus_top;
@@ -138,6 +191,31 @@ static SDL_Color text_color = { 0xFF, 0xFF, 0xFF, 0xFF };
 static TextInfo row_title_info;
 static TextInfo name_info;
 static TextInfo subtitle_info;
+
+// The Top Picks row has a tile size of its own ([TopPicks] TileWidthPercent and so on). While it is built, drawn or scrolled,
+// geom_swap_picks() puts its sizes in the place of the usual ones, and calling it again puts the usual ones back.
+static struct {
+    bool ready;
+    int w, h, radius, visible;
+    SDL_Texture *outline;
+    TextInfo name, subtitle;
+} picks_geom;
+
+static bool geom_swapped = false;                // true while the Top Picks sizes are the ones in use
+
+static void geom_swap_picks(void)
+{
+    if (!picks_geom.ready)
+        return;
+    geom_swapped = !geom_swapped;
+    int t = layout.tile_w; layout.tile_w = picks_geom.w; picks_geom.w = t;
+    t = layout.tile_h; layout.tile_h = picks_geom.h; picks_geom.h = t;
+    t = layout.radius; layout.radius = picks_geom.radius; picks_geom.radius = t;
+    t = layout.visible_tiles; layout.visible_tiles = picks_geom.visible; picks_geom.visible = t;
+    SDL_Texture *o = outline_texture; outline_texture = picks_geom.outline; picks_geom.outline = o;
+    TextInfo text = name_info; name_info = picks_geom.name; picks_geom.name = text;
+    text = subtitle_info; subtitle_info = picks_geom.subtitle; picks_geom.subtitle = text;
+}
 static TextInfo hint_info;
 static bool editing = false;       // the pencil button was pressed: arrows move rows and tiles
 static bool grabbed = false;       // in edit mode: a tile or row has been picked up, so the arrows move it
@@ -213,6 +291,12 @@ static SDL_Rect banner_rect, banner_bg_rect;
 static int px(float fraction)
 {
     return (int) (fraction * (float) geo.screen_height + 0.5F);
+}
+
+// A text size as set in the config: the standard size (a part of the screen height) times a percent (at least 30)
+static int sized(float standard, int pct)
+{
+    return px(standard) * (pct < 30 ? 30 : pct) / 100;
 }
 
 // Make a rounded rectangle texture. stroke == 0 gives a filled rectangle,
@@ -469,7 +553,7 @@ static SDL_Texture *make_icon_shadow(SDL_Texture *icon, int iw, int ih, int *mar
 // Create the textures for one tile: background, name, subtitle, icon
 static void build_entry(Entry *e)
 {
-    e->tile_bg = config.tile_background ? make_tile_fill(e, layout.tile_w, layout.tile_h, layout.radius) : NULL;
+    e->tile_bg = (config.tile_background || force_tile_bg) ? make_tile_fill(e, layout.tile_w, layout.tile_h, layout.radius) : NULL;
     if (e->icon == NULL)
         e->icon = load_texture_from_file(e->icon_path);
     e->icon_shadow = NULL;
@@ -497,17 +581,22 @@ bool rows_enabled(void)
 // The first row the pencil button may change: the Recent row, if it is shown, stays at the top
 static int first_editable(void)
 {
-    return (recent_shown ? 1 : 0) + (fav_shown ? 1 : 0);
+    return (recent_shown ? 1 : 0) + (fav_shown ? 1 : 0) + (picks_shown ? 1 : 0);
 }
 
 static void update_scroll_target(Row *row);
 
 static void destroy_texture(SDL_Texture **texture);
 
-// Where the Favorites row is (or would be) in the list of rows
+// Where the Recent row is (or would be) in the list of rows
+static int recent_index(void)
+{
+    return picks_shown ? 1 : 0;                      // the Top Picks row is always the very first one
+}
+
 static int fav_index(void)
 {
-    return recent_shown ? 1 : 0;
+    return (picks_shown ? 1 : 0) + (recent_shown ? 1 : 0);
 }
 
 // When set (not -1), the next rebuild_recent keeps the highlight on this tile (or the last one) instead of going back to the first
@@ -533,11 +622,12 @@ static void rebuild_recent(bool at_start)
     }
     if (n == 0) {
         if (recent_shown) {                          // the last recent app was taken out: the row goes away
-            destroy_texture(&rows[0].title_texture);
-            memmove(&rows[0], &rows[1], (size_t) (num_rows - 1) * sizeof(Row));
+            int ri = recent_index();
+            destroy_texture(&rows[ri].title_texture);
+            memmove(&rows[ri], &rows[ri + 1], (size_t) (num_rows - ri - 1) * sizeof(Row));
             num_rows--;
             recent_shown = false;
-            if (focus_row > 0) {
+            if (focus_row > ri) {
                 focus_row--;
                 scroll_y -= 1.0F;
             }
@@ -566,18 +656,19 @@ static void rebuild_recent(bool at_start)
         if (grown == NULL)
             return;
         rows = grown;
-        memmove(&rows[1], &rows[0], (size_t) num_rows * sizeof(Row));
-        rows[0] = (Row) { 0 };
-        rows[0].menu = &recent_menu;
-        rows[0].title_texture = render_text_texture(recent_menu.display_title, &row_title_info, &rows[0].title_rect, NULL);
+        int ri = recent_index();
+        memmove(&rows[ri + 1], &rows[ri], (size_t) (num_rows - ri) * sizeof(Row));
+        rows[ri] = (Row) { 0 };
+        rows[ri].menu = &recent_menu;
+        rows[ri].title_texture = render_text_texture(recent_menu.display_title, &row_title_info, &rows[ri].title_rect, NULL);
         num_rows++;
         recent_shown = true;
-        if (!at_start) {
+        if (!at_start && focus_row >= ri) {
             focus_row++;                             // stay on the same row as before
             scroll_y += 1.0F;                        // and keep the rows where they are on the screen
         }
     }
-    Row *row = &rows[0];
+    Row *row = &rows[recent_index()];
     if (recent_keep_index >= 0) {                    // a tile was taken out: stay at the same place in the row
         int index = recent_keep_index < n ? recent_keep_index : n - 1;
         row->selected = &recent_pool[index];
@@ -667,12 +758,635 @@ static void rebuild_favorites(bool at_start)
     update_scroll_target(row);
 }
 
+// ---- Top Picks: reading what the helper found, and running the helper now and then ----
+
+static void picks_free_set(int set)
+{
+    for (int k = 0; k < picks_n[set]; k++) {
+        Entry *e = &picks_pool[set][k];
+        destroy_texture(&e->tile_bg);
+        destroy_texture(&e->tile_bg_focus);
+        destroy_texture(&e->icon_shadow);
+        destroy_texture(&e->name_texture);
+        destroy_texture(&e->subtitle_texture);
+        free(e->title);
+        free(e->subtitle);
+        free(e->cmd);
+        free(e->bg_image);
+        memset(e, 0, sizeof(*e));
+        PickInfo *p = &picks_info[set][k];
+        destroy_texture(&p->art);
+        destroy_texture(&p->kicker_tex);
+        destroy_texture(&p->heading_tex);
+        destroy_texture(&p->desc_tex);
+        destroy_texture(&p->logo_tex);
+        free(p->hero);
+        free(p->kicker);
+        free(p->heading);
+        free(p->desc);
+        free(p->logo);
+        free(p->ltitle);
+        memset(p, 0, sizeof(*p));
+    }
+    picks_n[set] = 0;
+}
+
+static int picks_row_index(void)
+{
+    for (int i = 0; i < num_rows; i++)
+        if (rows[i].menu == &picks_menu)
+            return i;
+    return -1;
+}
+
+// The cache folder the helper writes to: ~/.cache/couch-potato/picks
+static bool picks_path(char *out, size_t size)
+{
+    const char *cache = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+    if (cache != NULL && cache[0] == '/')
+        return snprintf(out, size, "%s/couch-potato/picks/picks.tsv", cache) < (int) size;
+    if (home == NULL)
+        return false;
+    return snprintf(out, size, "%s/.cache/couch-potato/picks/picks.tsv", home) < (int) size;
+}
+
+// Read picks.tsv (title, subtitle, command, picture, source - separated by tabs) into a set of tiles
+static int picks_read(int set)
+{
+    FILE *file = fopen(picks_file, "r");
+    if (file == NULL)
+        return 0;
+    char line[8192];
+    int n = 0;
+    while (n < PICKS_MAX && fgets(line, sizeof(line), file) != NULL) {
+        line[strcspn(line, "\r\n")] = '\0';
+        char *cell[11] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
+        char *at = line;
+        int count = 0;
+        while (count < 11) {
+            cell[count++] = at;
+            char *tab = strchr(at, '\t');
+            if (tab == NULL)
+                break;
+            *tab = '\0';
+            at = tab + 1;
+        }
+        if (count < 3 || cell[0][0] == '\0' || cell[2][0] == '\0')
+            continue;
+        Entry *e = &picks_pool[set][n];
+        memset(e, 0, sizeof(*e));
+        e->title = strdup(cell[0]);
+        e->subtitle = strdup(cell[1]);
+        e->cmd = strdup(cell[2]);
+        e->bg_type = TILE_BG_COLOR;
+        if (count >= 4 && cell[3][0] == '/' && access(cell[3], R_OK) == 0) {
+            e->bg_image = strdup(cell[3]);
+            e->bg_type = TILE_BG_IMAGE;
+        }
+        PickInfo *p = &picks_info[set][n];
+        memset(p, 0, sizeof(*p));
+        p->youtube = count >= 5 && strcmp(cell[4], "youtube") == 0;
+        if (count >= 6 && cell[5][0] == '/' && access(cell[5], R_OK) == 0)
+            p->hero = strdup(cell[5]);
+        if (count >= 7 && cell[6][0] != '\0')
+            p->kicker = strdup(cell[6]);
+        if (count >= 8 && cell[7][0] != '\0')
+            p->heading = strdup(cell[7]);
+        if (count >= 9 && cell[8][0] != '\0')
+            p->desc = strdup(cell[8]);
+        if (count >= 10 && cell[9][0] == '/' && access(cell[9], R_OK) == 0)
+            p->logo = strdup(cell[9]);
+        if (count >= 11 && cell[10][0] != '\0')
+            p->ltitle = strdup(cell[10]);
+        if (e->title == NULL || e->subtitle == NULL || e->cmd == NULL) {
+            free(e->title);
+            free(e->subtitle);
+            free(e->cmd);
+            free(e->bg_image);
+            memset(e, 0, sizeof(*e));
+            break;
+        }
+        n++;
+    }
+    fclose(file);
+    return n;
+}
+
+// Show the tiles of a set in the Top Picks row (making the row, or taking it away when there are none)
+static void picks_apply(int set, int n, bool at_start)
+{
+    int at = picks_row_index();
+    if (n == 0) {
+        if (at >= 0) {
+            destroy_texture(&rows[at].title_texture);
+            memmove(&rows[at], &rows[at + 1], (size_t) (num_rows - at - 1) * sizeof(Row));
+            num_rows--;
+            picks_shown = false;
+            if (focus_row > at) {
+                focus_row--;
+                scroll_y -= 1.0F;
+            } else if (focus_row == at && focus_row >= num_rows) {
+                focus_row = num_rows - 1;
+            }
+            if (focus_row < 0)
+                focus_row = 0;
+        }
+        return;
+    }
+    Entry *pool = picks_pool[set];
+    for (int k = 0; k < n; k++) {
+        pool[k].previous = k > 0 ? &pool[k - 1] : NULL;
+        pool[k].next = k + 1 < n ? &pool[k + 1] : NULL;
+    }
+    if (picks_menu.name == NULL) {
+        picks_menu.name = strdup(PICKS_NAME);
+        picks_menu.display_title = strdup(config.picks_title != NULL && config.picks_title[0] != '\0' ? config.picks_title : tr(PICKS_NAME));
+    }
+    picks_menu.num_entries = (unsigned int) n;
+    picks_menu.first_entry = &pool[0];
+
+    if (at < 0) {
+        int idx = 0;                                 // the very first row, above Recent and Favorites
+        Row *grown = realloc(rows, (size_t) (num_rows + 1) * sizeof(Row));
+        if (grown == NULL)
+            return;
+        rows = grown;
+        memmove(&rows[idx + 1], &rows[idx], (size_t) (num_rows - idx) * sizeof(Row));
+        rows[idx] = (Row) { 0 };
+        rows[idx].menu = &picks_menu;
+        rows[idx].title_texture = render_text_texture(picks_menu.display_title, &row_title_info, &rows[idx].title_rect, NULL);
+        num_rows++;
+        picks_shown = true;
+        if (!at_start && focus_row >= idx) {
+            focus_row++;
+            scroll_y += 1.0F;
+        }
+        rows[idx].selected = &pool[0];
+        rows[idx].selected_index = 0;
+        rows[idx].scroll_x = 0.0F;
+        rows[idx].scroll_target = 0.0F;
+        return;
+    }
+    Row *row = &rows[at];                            // the row stays: keep the highlight at the same place
+    int index = row->selected_index < n ? row->selected_index : n - 1;
+    row->selected = &pool[index];
+    row->selected_index = index;
+    update_scroll_target(row);
+}
+
+// ---- Top Picks: the big artwork above the row, for the highlighted pick ----
+
+static float ease_over(float current, float target, float dt, float time_ms);
+
+static int hero_measure(void *context, const char *text)
+{
+    int w = 0;
+    int h = 0;
+    TTF_SizeUTF8(((const TextInfo *) context)->font, text, &w, &h);
+    return w;
+}
+
+// Text of up to max_lines lines (broken between words, "..." if it is too long) with a soft shadow, as one picture
+static SDL_Texture *hero_wrapped_texture(const char *text, TextInfo *info, int max_lines, int width, SDL_Rect *rect)
+{
+    if (text == NULL || text[0] == '\0' || info->font == NULL || max_lines < 1 || max_lines > 4)
+        return NULL;
+    char lines[4][HERO_LINE_MAX];
+    int n = hero_wrap(hero_measure, info, text, width, max_lines, lines);
+    if (n <= 0)
+        return NULL;
+    int line_h = TTF_FontLineSkip(info->font);
+    int offset = line_h / 28 < 2 ? 2 : line_h / 28;
+    SDL_Surface *out = SDL_CreateRGBSurfaceWithFormat(0, width + offset, n * line_h + offset, 32, SDL_PIXELFORMAT_ARGB8888);
+    if (out == NULL)
+        return NULL;
+    SDL_FillRect(out, NULL, SDL_MapRGBA(out->format, 0, 0, 0, 0));
+    for (int k = 0; k < n; k++) {
+        SDL_Surface *shadow = TTF_RenderUTF8_Blended(info->font, lines[k], hero_shadow);
+        SDL_Surface *line = TTF_RenderUTF8_Blended(info->font, lines[k], *info->color);
+        if (shadow != NULL) {
+            SDL_Rect to = { offset, k * line_h + offset, shadow->w, shadow->h };
+            SDL_SetSurfaceBlendMode(shadow, SDL_BLENDMODE_BLEND);
+            SDL_BlitSurface(shadow, NULL, out, &to);
+            SDL_FreeSurface(shadow);
+        }
+        if (line != NULL) {
+            SDL_Rect to = { 0, k * line_h, line->w, line->h };
+            SDL_SetSurfaceBlendMode(line, SDL_BLENDMODE_BLEND);
+            SDL_BlitSurface(line, NULL, out, &to);
+            SDL_FreeSurface(line);
+        }
+    }
+    SDL_Texture *texture = SDL_CreateTextureFromSurface(renderer, out);
+    if (texture != NULL) {
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+        *rect = (SDL_Rect) { 0, 0, out->w, out->h };
+    }
+    SDL_FreeSurface(out);
+    return texture;
+}
+
+// Make the artwork and the texts of one pick
+static void hero_build(PickInfo *p)
+{
+    p->built = true;
+    if (p->hero != NULL) {
+        SDL_Surface *loaded = IMG_Load(p->hero);
+        SDL_Surface *source = loaded != NULL ? SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
+        SDL_Surface *banner = SDL_CreateRGBSurfaceWithFormat(0, hero_w, hero_h, 32, SDL_PIXELFORMAT_ARGB8888);
+        if (source != NULL && banner != NULL && source->w > 0 && source->h > 0) {
+            hero_compose((const Uint32 *) source->pixels, source->w, source->h, source->pitch / 4,
+                         (Uint32 *) banner->pixels, hero_w, hero_h, banner->pitch / 4, 0.28F,
+                         (float) config.picks_hero_fade / 100.0F);
+            p->art = SDL_CreateTextureFromSurface(renderer, banner);
+            if (p->art != NULL)
+                SDL_SetTextureBlendMode(p->art, SDL_BLENDMODE_BLEND);
+        }
+        else if (loaded == NULL)
+            log_error("Could not load Top Picks artwork %s\n%s", p->hero, IMG_GetError());
+        if (source != NULL)
+            SDL_FreeSurface(source);
+        if (banner != NULL)
+            SDL_FreeSurface(banner);
+        if (loaded != NULL)
+            SDL_FreeSurface(loaded);
+    }
+    // With a logo (Jellyfin): the logo is the big thing, then the episode name (or tagline), then the description
+    if (p->logo != NULL && !p->youtube) {
+        SDL_Surface *picture = IMG_Load(p->logo);
+        if (picture != NULL && picture->w > 0 && picture->h > 0) {
+            p->logo_tex = SDL_CreateTextureFromSurface(renderer, picture);
+            if (p->logo_tex != NULL) {
+                SDL_SetTextureBlendMode(p->logo_tex, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureScaleMode(p->logo_tex, SDL_ScaleModeLinear);
+                p->logo_rect = (SDL_Rect) { 0, 0, picture->w, picture->h };
+                p->logo_mode = true;
+            }
+        }
+        if (picture != NULL)
+            SDL_FreeSurface(picture);
+    }
+    if (p->logo_mode) {
+        if (hero_title_info.font != NULL)
+            p->heading_tex = hero_wrapped_texture(p->ltitle, &hero_title_info, 1, geo.screen_width - 2 * hero_text_left, &p->heading_rect);
+        p->desc_tex = hero_wrapped_texture(p->desc, &hero_desc_info, 2, hero_text_w, &p->desc_rect);
+        return;
+    }
+    if (p->youtube) {
+        // A YouTube video: the round picture of the channel with its name next to it, then the title. No description.
+        SDL_Surface *picture = p->logo != NULL && hero_avatar_d > 0 ? IMG_Load(p->logo) : NULL;
+        SDL_Surface *source = picture != NULL ? SDL_ConvertSurfaceFormat(picture, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
+        SDL_Surface *dot = source != NULL ? SDL_CreateRGBSurfaceWithFormat(0, hero_avatar_d, hero_avatar_d, 32, SDL_PIXELFORMAT_ARGB8888) : NULL;
+        if (source != NULL && dot != NULL && source->w > 0 && source->h > 0) {
+            int side = source->w < source->h ? source->w : source->h;
+            SDL_Rect from = { (source->w - side) / 2, (source->h - side) / 2, side, side };
+            SDL_FillRect(dot, NULL, SDL_MapRGBA(dot->format, 0, 0, 0, 0));
+            SDL_SetSurfaceBlendMode(source, SDL_BLENDMODE_NONE);
+            SDL_BlitScaled(source, &from, dot, NULL);
+            for (int y = 0; y < hero_avatar_d; y++) {
+                Uint32 *row = (Uint32 *) ((Uint8 *) dot->pixels + y * dot->pitch);
+                for (int x = 0; x < hero_avatar_d; x++) {
+                    float cover = corner_coverage(x, y, hero_avatar_d, hero_avatar_d, hero_avatar_d / 2);
+                    Uint8 r, g, bl, al;
+                    SDL_GetRGBA(row[x], dot->format, &r, &g, &bl, &al);
+                    row[x] = SDL_MapRGBA(dot->format, r, g, bl, (Uint8) ((float) al * cover + 0.5F));
+                }
+            }
+            p->logo_tex = SDL_CreateTextureFromSurface(renderer, dot);
+            if (p->logo_tex != NULL) {
+                SDL_SetTextureBlendMode(p->logo_tex, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureScaleMode(p->logo_tex, SDL_ScaleModeLinear);
+                p->logo_rect = (SDL_Rect) { 0, 0, hero_avatar_d, hero_avatar_d };
+            }
+        }
+        if (dot != NULL)
+            SDL_FreeSurface(dot);
+        if (source != NULL)
+            SDL_FreeSurface(source);
+        if (picture != NULL)
+            SDL_FreeSurface(picture);
+        const char *who = p->ltitle != NULL ? p->ltitle : p->kicker;
+        if (who != NULL && hero_chan_info.font != NULL)
+            p->kicker_tex = hero_wrapped_texture(who, &hero_chan_info, 1, hero_text_w, &p->kicker_rect);
+    }
+    else if (p->kicker != NULL)
+        p->kicker_tex = render_text_texture(p->kicker, &hero_kicker_info, &p->kicker_rect, NULL);
+    // The whole title is always shown. It is one line of the big size when it fits. If it is a little too long, the size is
+    // made smaller, just enough for it to fit on one line (down to 60% of the big size). If it is much too long, it is two lines
+    // of half the size, which are as tall as the one big line. Either way the texts never reach up into the clock and weather.
+    int heading_w = geo.screen_width - 2 * hero_text_left;     // all the way across to the right margin (nothing else is at that height)
+    if (p->heading != NULL && p->heading[0] != '\0' && hero_heading_info.font != NULL) {
+        int big = hero_heading_info.font_size;
+        int wide = hero_measure(&hero_heading_info, p->heading);
+        if (wide <= heading_w) {
+            p->heading_tex = hero_wrapped_texture(p->heading, &hero_heading_info, 1, heading_w, &p->heading_rect);
+        }
+        else {
+            int smallest = big * 60 / 100;
+            int size = (int) ((long) big * heading_w / (wide > 0 ? wide : 1));      // the width grows with the size
+            if (size > big - 1)
+                size = big - 1;
+            for (; size >= smallest && p->heading_tex == NULL; size--) {
+                TTF_Font *font = *hero_heading_info.font_path != NULL ? TTF_OpenFont(*hero_heading_info.font_path, size) : NULL;
+                if (font == NULL)
+                    break;
+                TextInfo fit = hero_heading_info;
+                fit.font = font;
+                fit.font_size = size;
+                if (hero_measure(&fit, p->heading) <= heading_w)
+                    p->heading_tex = hero_wrapped_texture(p->heading, &fit, 1, heading_w, &p->heading_rect);
+                TTF_CloseFont(font);
+            }
+            TextInfo *two = p->youtube ? &hero_heading_mid_info : &hero_heading_small_info;      // (YouTube has no description, so more room)
+            if (p->heading_tex == NULL && two->font != NULL)
+                p->heading_tex = hero_wrapped_texture(p->heading, two, 2, heading_w, &p->heading_rect);
+            if (p->heading_tex == NULL)
+                p->heading_tex = hero_wrapped_texture(p->heading, &hero_heading_info, 1, heading_w, &p->heading_rect);
+        }
+    }
+    if (!p->youtube)
+        p->desc_tex = hero_wrapped_texture(p->desc, &hero_desc_info, 3, hero_text_w, &p->desc_rect);
+}
+
+static void hero_draw_one(int index, float alpha)
+{
+    if (index < 0 || index >= picks_n[picks_cur] || alpha <= 0.0F)
+        return;
+    PickInfo *p = &picks_info[picks_cur][index];
+    if (!p->built)
+        hero_build(p);
+    Uint8 a = (Uint8) (alpha * 255.0F + 0.5F);
+    if (p->art != NULL) {
+        SDL_SetTextureAlphaMod(p->art, (Uint8) ((int) a * config.picks_hero_opacity / 100));
+        SDL_Rect to = { 0, 0, hero_w, hero_h };
+        SDL_RenderCopy(renderer, p->art, NULL, &to);
+    }
+    if (p->youtube) {
+        // The round channel picture with the channel name next to it, then the title: the two together are centered
+        // vertically in the space where the texts go
+        int gap_x = px(0.0140F);
+        int gap_y = px(0.0180F);
+        int row_h = p->logo_tex != NULL ? p->logo_rect.h : 0;
+        if (p->kicker_tex != NULL && p->kicker_rect.h > row_h)
+            row_h = p->kicker_rect.h;
+        int title_h = p->heading_tex != NULL ? p->heading_rect.h : 0;
+        int block = row_h + (row_h > 0 && title_h > 0 ? gap_y : 0) + title_h;
+        int top = hero_logo_top + (hero_text_bottom - hero_logo_top - block) / 2;
+        int name_x = hero_text_left;
+        if (p->logo_tex != NULL) {
+            SDL_Rect to = { hero_text_left, top + (row_h - p->logo_rect.h) / 2, p->logo_rect.w, p->logo_rect.h };
+            SDL_SetTextureAlphaMod(p->logo_tex, a);
+            SDL_RenderCopy(renderer, p->logo_tex, NULL, &to);
+            name_x += p->logo_rect.w + gap_x;
+        }
+        if (p->kicker_tex != NULL) {
+            SDL_Rect to = { name_x, top + (row_h - p->kicker_rect.h) / 2, p->kicker_rect.w, p->kicker_rect.h };
+            SDL_SetTextureAlphaMod(p->kicker_tex, (Uint8) (a * 0.90F));
+            SDL_RenderCopy(renderer, p->kicker_tex, NULL, &to);
+        }
+        if (p->heading_tex != NULL) {
+            SDL_Rect to = { hero_text_left, top + row_h + (row_h > 0 ? gap_y : 0), p->heading_rect.w, p->heading_rect.h };
+            SDL_SetTextureAlphaMod(p->heading_tex, a);
+            SDL_RenderCopy(renderer, p->heading_tex, NULL, &to);
+        }
+        return;
+    }
+    if (p->logo_mode) {
+        // The logo is as big as the space allows (and centered in it), then the episode name or tagline, then the description:
+        // those two sit at fixed places.
+        if (p->logo_tex != NULL) {
+            int bottom = p->heading_tex != NULL ? hero_logo_bottom : hero_ldesc_y - px(0.012F);
+            int box_h = bottom - hero_logo_top;
+            if (box_h < px(0.05F))
+                box_h = px(0.05F);
+            // [TopPicks] LogoSize: 100 is the standard size (80% of the space there is); about 125 fills all of it
+            float size = (float) config.picks_logo_size_pct / 100.0F;
+            float max_w = (float) hero_logo_maxw * 0.80F * size;
+            float max_h = (float) box_h * 0.80F * size;
+            if (max_h > (float) box_h)
+                max_h = (float) box_h;
+            if (max_w > (float) geo.screen_width * 0.60F)
+                max_w = (float) geo.screen_width * 0.60F;
+            float scale = max_w / (float) p->logo_rect.w;
+            if (max_h / (float) p->logo_rect.h < scale)
+                scale = max_h / (float) p->logo_rect.h;
+            SDL_Rect to = { hero_text_left, 0, (int) ((float) p->logo_rect.w * scale + 0.5F), (int) ((float) p->logo_rect.h * scale + 0.5F) };
+            to.y = hero_logo_top + (box_h - to.h) / 2;
+            int offset = px(0.0030F) < 2 ? 2 : px(0.0030F);
+            SDL_Rect shadow = { to.x + offset, to.y + offset, to.w, to.h };       // a soft dark copy behind it, so it reads on any artwork
+            SDL_SetTextureColorMod(p->logo_tex, 0, 0, 0);
+            SDL_SetTextureAlphaMod(p->logo_tex, (Uint8) (a * 0.45F));
+            SDL_RenderCopy(renderer, p->logo_tex, NULL, &shadow);
+            SDL_SetTextureColorMod(p->logo_tex, 255, 255, 255);
+            SDL_SetTextureAlphaMod(p->logo_tex, a);
+            SDL_RenderCopy(renderer, p->logo_tex, NULL, &to);
+        }
+        if (p->heading_tex != NULL) {
+            SDL_Rect to = { hero_text_left, hero_ltitle_y, p->heading_rect.w, p->heading_rect.h };
+            SDL_SetTextureAlphaMod(p->heading_tex, a);
+            SDL_RenderCopy(renderer, p->heading_tex, NULL, &to);
+        }
+        if (p->desc_tex != NULL) {
+            SDL_Rect to = { hero_text_left, hero_ldesc_y, p->desc_rect.w, p->desc_rect.h };
+            SDL_SetTextureAlphaMod(p->desc_tex, (Uint8) (a * 0.85F));
+            SDL_RenderCopy(renderer, p->desc_tex, NULL, &to);
+        }
+        return;
+    }
+    // The three texts sit at fixed places, worked out for a description of the full three lines. A shorter description
+    // leaves its empty space at the bottom, so the small line on top is always the same distance from the weather.
+    if (p->kicker_tex != NULL) {
+        SDL_Rect to = { hero_text_left, hero_kicker_y, p->kicker_rect.w, p->kicker_rect.h };
+        SDL_SetTextureAlphaMod(p->kicker_tex, (Uint8) (a * 0.75F));
+        SDL_RenderCopy(renderer, p->kicker_tex, NULL, &to);
+    }
+    if (p->heading_tex != NULL) {
+        // centered between the small line above and the description below, whatever size or number of lines the title has
+        int top = hero_slot_top + (hero_slot_bottom - hero_slot_top - p->heading_rect.h) / 2;
+        SDL_Rect to = { hero_text_left, top, p->heading_rect.w, p->heading_rect.h };
+        SDL_SetTextureAlphaMod(p->heading_tex, a);
+        SDL_RenderCopy(renderer, p->heading_tex, NULL, &to);
+    }
+    if (p->desc_tex != NULL) {
+        SDL_Rect to = { hero_text_left, hero_desc_y, p->desc_rect.w, p->desc_rect.h };
+        SDL_SetTextureAlphaMod(p->desc_tex, (Uint8) (a * 0.85F));
+        SDL_RenderCopy(renderer, p->desc_tex, NULL, &to);
+    }
+}
+
+// Show the artwork of the highlighted Top Picks tile (and let it fade out again when the highlight goes elsewhere)
+static void hero_update_and_draw(float dt)
+{
+    if (!config.picks_enabled || !config.picks_hero || hero_w <= 0)
+        return;
+    int want = -1;
+    int at = picks_row_index();
+    if (at >= 0 && at == focus_row && has_focus && !editing && rows[at].selected_index < picks_n[picks_cur])
+        want = rows[at].selected_index;
+    if (want != hero_idx) {
+        hero_old = hero_idx;
+        hero_idx = want;
+        hero_t = 0.0F;
+    }
+    hero_t += dt / HERO_FADE_MS;
+    if (hero_t >= 1.0F) {
+        hero_t = 1.0F;
+        hero_old = -1;
+    }
+    hero_vis = ease_over(hero_vis, want >= 0 ? 1.0F : 0.0F, dt, 260.0F);
+    hero_draw_one(hero_old, 1.0F - hero_t);
+    hero_draw_one(hero_idx, hero_t);
+}
+
+// Read picks.tsv again, if the helper has written it since last time
+static void picks_reload(void)
+{
+    struct stat info;
+    long stamp = -1;
+    if (picks_file[0] != '\0' && stat(picks_file, &info) == 0)
+        stamp = (long) info.st_mtime;
+    if (stamp == picks_mtime)
+        return;
+    picks_mtime = stamp;
+    int next = picks_cur ^ 1;
+    picks_free_set(next);                            // (the set before the one on screen: nothing uses it any more)
+    int n = picks_read(next);
+    force_tile_bg = true;                            // the thumbnails show even if [Tiles] has Background=false
+    geom_swap_picks();
+    for (int k = 0; k < n; k++)
+        build_entry(&picks_pool[next][k]);
+    geom_swap_picks();
+    force_tile_bg = false;
+    picks_n[next] = n;
+    picks_apply(next, n, false);
+    picks_cur = next;
+    hero_idx = -1;                                   // the artwork starts again from the new set
+    hero_old = -1;
+    hero_t = 1.0F;
+}
+
+#ifndef _WIN32
+// Start the helper in the background; it fetches new picks and writes picks.tsv
+static void picks_run_helper(void)
+{
+    const char *helper = config.picks_helper != NULL && config.picks_helper[0] != '\0' ? config.picks_helper : "couch-potato-picks";
+    pid_t pid = fork();
+    if (pid < 0) {
+        log_error("Could not start the Top Picks helper");
+        return;
+    }
+    if (pid == 0) {
+        setpgid(0, 0);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        execlp("sh", "sh", "-c", helper, (char *) NULL);
+        _exit(127);
+    }
+    picks_child = pid;
+}
+#endif
+
+// Called every frame: runs the helper at the start and every RefreshMinutes, and shows what it found
+static void picks_poll(Uint32 now)
+{
+    if (!config.picks_enabled)
+        return;
+#ifndef _WIN32
+    if (picks_child > 0) {
+        int status;
+        if (waitpid(picks_child, &status, WNOHANG) == picks_child) {
+            picks_child = 0;
+            picks_next_check = now;                  // it is done: look at what it wrote
+        }
+    }
+    else if ((int) (now - picks_next_run) >= 0) {
+        picks_run_helper();
+        int minutes = config.picks_refresh_minutes < 5 ? 5 : config.picks_refresh_minutes;
+        picks_next_run = now + (Uint32) minutes * 60000U;
+    }
+#endif
+    if ((int) (now - picks_next_check) >= 0) {
+        picks_next_check = now + 3000U;
+        picks_reload();
+    }
+}
+
+static void picks_init(void)
+{
+    if (!config.picks_enabled)
+        return;
+    if (!picks_path(picks_file, sizeof(picks_file)))
+        picks_file[0] = '\0';
+    hero_w = geo.screen_width;
+    hero_h = geo.screen_height * config.picks_hero_height_pct / 100;      // down to where the artwork has faded away completely
+    hero_text_w = geo.screen_width * 46 / 100;
+    hero_text_left = layout.margin_x;
+    hero_text_bottom = layout.focus_top - px(0.026F);
+    if (config.picks_hero) {
+        init_text_info(&hero_kicker_info, px(0.0210F), hero_text_w);
+        init_text_info(&hero_heading_info, px(0.0640F), hero_text_w);
+        init_text_info(&hero_heading_small_info, px(0.0320F), hero_text_w);
+        init_text_info(&hero_title_info, px(0.0300F), hero_text_w);
+        init_text_info(&hero_chan_info, px(0.0360F), hero_text_w);
+        init_text_info(&hero_heading_mid_info, px(0.0440F), hero_text_w);
+        hero_avatar_d = px(0.0720F);
+        hero_title_info.shadow = false;
+        init_text_info(&hero_desc_info, px(0.0230F), hero_text_w);
+        hero_kicker_info.shadow = true;
+        hero_kicker_info.shadow_color = &hero_shadow;
+        // Where the texts go: the description is the lowest, three lines tall, and the others are above it
+        int desc_line = hero_desc_info.font != NULL ? TTF_FontLineSkip(hero_desc_info.font) : px(0.03F);
+        int head_line = hero_heading_info.font != NULL ? TTF_FontLineSkip(hero_heading_info.font) : px(0.08F);
+        int desc_block = 3 * desc_line + (desc_line / 28 < 2 ? 2 : desc_line / 28);
+        int head_block = head_line + (head_line / 28 < 2 ? 2 : head_line / 28);
+        SDL_Rect sample = { 0, 0, 0, 0 };
+        SDL_Texture *probe = render_text_texture("X", &hero_kicker_info, &sample, NULL);
+        int kicker_block = sample.h > 0 ? sample.h : px(0.03F);
+        destroy_texture(&probe);
+        hero_desc_y = hero_text_bottom - desc_block;
+        hero_heading_y = hero_desc_y - px(0.016F) - head_block;
+        hero_kicker_y = hero_heading_y - px(0.010F) - kicker_block;
+        hero_slot_top = hero_kicker_y + kicker_block;
+        hero_slot_bottom = hero_desc_y;
+        // With a logo: the logo (as big as the space allows), the episode name, a description of two lines
+        int title_line = hero_title_info.font != NULL ? TTF_FontLineSkip(hero_title_info.font) : px(0.04F);
+        int title_block = title_line + (title_line / 28 < 2 ? 2 : title_line / 28);
+        int desc2_block = 2 * desc_line + (desc_line / 28 < 2 ? 2 : desc_line / 28);
+        hero_ldesc_y = hero_text_bottom - desc2_block;
+        hero_ltitle_y = hero_ldesc_y - px(0.010F) - title_block;
+        hero_logo_top = hero_kicker_y - px(0.020F);
+        hero_logo_bottom = hero_ltitle_y - px(0.008F);
+        hero_logo_maxw = geo.screen_width * 45 / 100;
+    }
+    picks_next_run = SDL_GetTicks();                 // fetch right away; what was found last time is shown meanwhile
+    picks_next_check = picks_next_run;
+    picks_mtime = -2;
+    if (picks_file[0] != '\0') {
+        int n = picks_read(0);
+        force_tile_bg = true;
+        geom_swap_picks();
+        for (int k = 0; k < n; k++)
+            build_entry(&picks_pool[0][k]);
+        geom_swap_picks();
+        force_tile_bg = false;
+        picks_n[0] = n;
+        picks_apply(0, n, true);
+        struct stat info;
+        picks_mtime = stat(picks_file, &info) == 0 ? (long) info.st_mtime : -1;
+    }
+}
+
 // What the options menu (B key) needs to know about the app that is highlighted.
 // Returns false if there is no app to show options for right now.
 bool rows_options_target(char *title, size_t size, bool *is_favorite, bool *can_favorite, bool *in_recent)
 {
     bool favorites_ok = fav_allowed && fav_state != NULL;
-    bool recent_ok = recent_state != NULL && recent_shown && !apps_shown && focus_row == 0 && num_rows > 0 && rows[0].menu == &recent_menu;
+    bool recent_ok = recent_state != NULL && recent_shown && !apps_shown && focus_row == recent_index() && num_rows > focus_row && rows[focus_row].menu == &recent_menu;
     if (!active || editing || !has_focus || (!favorites_ok && !recent_ok))
         return false;
     const Entry *e = rows_current_entry();
@@ -729,9 +1443,9 @@ bool rows_favorite_remove(void)
 bool rows_recent_remove(void)
 {
     const Entry *e = rows_current_entry();
-    if (!active || recent_state == NULL || !recent_shown || apps_shown || focus_row != 0 || num_rows < 1 || rows[0].menu != &recent_menu || e == NULL)
+    if (!active || recent_state == NULL || !recent_shown || apps_shown || focus_row != recent_index() || num_rows <= focus_row || rows[focus_row].menu != &recent_menu || e == NULL)
         return false;
-    int index = rows[0].selected_index;
+    int index = rows[focus_row].selected_index;
     if (!recent_remove(recent_state, e->title, e->cmd))
         return false;
     if (!recent_save(recent_file_ok ? recent_file : NULL, recent_state))
@@ -923,7 +1637,40 @@ void rows_init(void)
         layout.pad = 2;
     layout.title_to_tiles = px(TITLE_TO_TILES);
     layout.tiles_to_name = px(TILES_TO_NAME);
-    layout.pitch = px(ROW_PITCH) + (layout.tile_h - px(TILE_HEIGHT));     // taller tiles push the next row down
+    int tallest = layout.tile_h;
+    if (config.picks_enabled) {                      // the Top Picks tiles have a size of their own
+        picks_geom.w = px(TILE_WIDTH) * config.picks_tile_width_pct / 100;
+        picks_geom.h = config.picks_tile_height_pct > 0 ? px(TILE_HEIGHT) * config.picks_tile_height_pct / 100 : picks_geom.w * 9 / 16;
+        if (picks_geom.w < 8)
+            picks_geom.w = 8;
+        if (picks_geom.h < 8)
+            picks_geom.h = 8;
+        int radius_pct = config.picks_tile_radius_pct >= 0 ? config.picks_tile_radius_pct : config.tile_radius_pct;
+        picks_geom.radius = picks_geom.h * radius_pct / 100;
+        if (picks_geom.radius > (picks_geom.w < picks_geom.h ? picks_geom.w : picks_geom.h) / 2)
+            picks_geom.radius = (picks_geom.w < picks_geom.h ? picks_geom.w : picks_geom.h) / 2;
+        picks_geom.visible = (geo.screen_width - layout.margin_x) / (picks_geom.w + layout.gap);
+        if (picks_geom.visible < 1)
+            picks_geom.visible = 1;
+        if (picks_geom.h > tallest)
+            tallest = picks_geom.h;
+    }
+    layout.pitch = px(ROW_PITCH) + (tallest - px(TILE_HEIGHT));     // taller tiles push the next row down
+    {
+        // Bigger texts (RowTitleSize, NameSize, SubtitleSize) need more room: the tiles move down from the row name,
+        // and the next row moves down from the names (smaller texts leave the spacing as it is)
+        int name_pct = config.tile_name_size_pct;
+        int sub_pct = config.tile_subtitle_size_pct;
+        if (config.picks_enabled) {
+            if (config.picks_name_size_pct > name_pct)
+                name_pct = config.picks_name_size_pct;
+            if (config.picks_subtitle_size_pct > sub_pct)
+                sub_pct = config.picks_subtitle_size_pct;
+        }
+        int more_name = name_pct > 100 ? px(FONT_TILE_NAME) * (name_pct - 100) / 100 * 6 / 5 : 0;
+        int more_sub = sub_pct > 100 ? px(FONT_TILE_SUBTITLE) * (sub_pct - 100) / 100 * 6 / 5 : 0;
+        layout.pitch += more_name + more_sub;
+    }
     layout.focus_top = px(FOCUS_ROW_TOP);
     layout.clip_top = px(CLIP_TOP);
     if (header_enabled() && header_bottom() + px(0.0200F) > layout.clip_top)
@@ -933,9 +1680,27 @@ void rows_init(void)
         layout.visible_tiles = 1;
 
     // Fonts
-    init_text_info(&row_title_info, px(FONT_ROW_TITLE), geo.screen_width - 2 * layout.margin_x);
-    init_text_info(&name_info, px(FONT_TILE_NAME), layout.tile_w);
-    init_text_info(&subtitle_info, px(FONT_TILE_SUBTITLE), layout.tile_w);
+    init_text_info(&row_title_info, sized(FONT_ROW_TITLE, config.row_title_size_pct), geo.screen_width - 2 * layout.margin_x);
+    {
+        // The row name keeps the same distance to the tiles under it at any size: a bigger name pushes the tiles (and the rows
+        // after them) down by how much taller it is, a smaller one moves down by how much shorter it is
+        layout.title_dy = 0;
+        int standard = px(FONT_ROW_TITLE) < MIN_FONT_SIZE ? MIN_FONT_SIZE : px(FONT_ROW_TITLE);
+        TTF_Font *reference = row_title_info.font != NULL && *row_title_info.font_path != NULL ? TTF_OpenFont(*row_title_info.font_path, standard) : NULL;
+        if (reference != NULL) {
+            int standard_h = TTF_FontHeight(reference);
+            int actual_h = TTF_FontHeight(row_title_info.font);
+            TTF_CloseFont(reference);
+            if (actual_h > standard_h) {
+                layout.title_to_tiles += actual_h - standard_h;
+                layout.pitch += actual_h - standard_h;
+            }
+            else
+                layout.title_dy = standard_h - actual_h;
+        }
+    }
+    init_text_info(&name_info, sized(FONT_TILE_NAME, config.tile_name_size_pct), layout.tile_w);
+    init_text_info(&subtitle_info, sized(FONT_TILE_SUBTITLE, config.tile_subtitle_size_pct), layout.tile_w);
     init_text_info(&hint_info, px(FONT_EDIT_HINT), geo.screen_width - 2 * layout.margin_x);
 
     // Focus outline (shared by all tiles)
@@ -949,6 +1714,17 @@ void rows_init(void)
                           config.focus_color,
                           outline
                       );
+
+    if (config.picks_enabled) {
+        init_text_info(&picks_geom.name, sized(FONT_TILE_NAME, config.picks_name_size_pct >= 0 ? config.picks_name_size_pct : config.tile_name_size_pct), picks_geom.w);
+        init_text_info(&picks_geom.subtitle, sized(FONT_TILE_SUBTITLE, config.picks_subtitle_size_pct >= 0 ? config.picks_subtitle_size_pct : config.tile_subtitle_size_pct), picks_geom.w);
+        picks_geom.outline = rounded_rect(picks_geom.w + 2 * layout.pad,
+                                          picks_geom.h + 2 * layout.pad,
+                                          picks_geom.radius + layout.pad - outline / 2 > 0 ? picks_geom.radius + layout.pad - outline / 2 : 0,
+                                          config.focus_color,
+                                          outline);
+        picks_geom.ready = true;
+    }
 
     // Build the rows from the names in the [Rows] section
     rows = calloc(config.num_row_names, sizeof(Row));
@@ -992,6 +1768,7 @@ void rows_init(void)
         fav_state->comment = "# Your favorite apps, in the order you added them.\n# Written by the program. Safe to delete.\n";
         rebuild_favorites(true);
     }
+    picks_init();
     last_ticks = SDL_GetTicks();
     log_debug("Rows: %i row(s), tile size %ix%i, %i tiles fit on screen", 
         num_rows, layout.tile_w, layout.tile_h, layout.visible_tiles);
@@ -1463,7 +2240,10 @@ void rows_edit_move(int dx, int dy)
 // Make sure the selected tile of a row stays on screen
 static void update_scroll_target(Row *row)
 {
-    float last_visible = (float) (layout.visible_tiles - 1);
+    int visible = layout.visible_tiles;              // (while the Top Picks sizes are in use, that is already theirs)
+    if (row->menu == &picks_menu && picks_geom.ready && !geom_swapped)
+        visible = picks_geom.visible;
+    float last_visible = (float) (visible - 1);
     float index = (float) row->selected_index;
     if (index < row->scroll_target)
         row->scroll_target = index;
@@ -1521,11 +2301,16 @@ static void draw_tile_grown(Entry *e, int x, int y, float grow)
     SDL_Rect tile = { x - pad, y - pad, layout.tile_w + 2 * pad, layout.tile_h + 2 * pad };
     if (e->tile_bg != NULL) {
         SDL_Texture *bg = e->tile_bg;
-        if (focused) {
+        if (focused && pad > 0) {
             // The selected tile is bigger by the padding, and its corners are rounder by the same amount,
-            // so that it lines up exactly with the outline (stretching the small picture made the corners differ)
-            if (e->tile_bg_focus == NULL)
-                e->tile_bg_focus = make_tile_fill(e, layout.tile_w + 2 * layout.pad, layout.tile_h + 2 * layout.pad, layout.radius + layout.pad);
+            // so that it lines up exactly with the outline (stretching the small picture made the corners differ).
+            // While the highlight grows or shrinks, the picture is made again for each step of the padding, so the corners
+            // change smoothly from the plain tile's to the selected one's (a single big picture made them jump at the ends).
+            if (e->tile_bg_focus == NULL || e->tile_bg_focus_pad != pad) {
+                destroy_texture(&e->tile_bg_focus);
+                e->tile_bg_focus = make_tile_fill(e, layout.tile_w + 2 * pad, layout.tile_h + 2 * pad, layout.radius + pad);
+                e->tile_bg_focus_pad = pad;
+            }
             if (e->tile_bg_focus != NULL)
                 bg = e->tile_bg_focus;
         }
@@ -1615,9 +2400,23 @@ static void draw_typing(int top)
     }
 }
 
+static void draw_row_tiles(Row *row, int top, bool focused);
+
 static void draw_row(Row *row, int top, bool focused)
 {
+    bool picks = row->menu == &picks_menu && picks_geom.ready;
+    if (picks)
+        geom_swap_picks();                           // this row has tiles of its own size
+    draw_row_tiles(row, top, focused);
+    if (picks)
+        geom_swap_picks();
+}
+
+static void draw_row_tiles(Row *row, int top, bool focused)
+{
     bool title_selected = focused && editing && on_title;      // edit mode: the row name is what is selected
+    int tiles_top = top + layout.title_to_tiles;
+    top += layout.title_dy;                                    // (a smaller row name sits lower, as close to the tiles as the standard one)
     if (title_selected && renaming)
         draw_typing(top);
     else if (row->title_texture != NULL) {
@@ -1637,7 +2436,6 @@ static void draw_row(Row *row, int top, bool focused)
             draw_rename_button(row, top);
     }
 
-    int tiles_top = top + layout.title_to_tiles;
     float advance = (float) (layout.tile_w + layout.gap);
     Entry *focused_entry = NULL;
     int focused_x = 0;
@@ -2335,6 +3133,7 @@ void rows_draw(void)
 
     // Animate scrolling
     Uint32 now = SDL_GetTicks();
+    picks_poll(now);
     float dt = (float) (now - last_ticks);
     last_ticks = now;
     if (dt > 100.0F)
@@ -2365,12 +3164,18 @@ void rows_draw(void)
         }
     }
 
+    // The big artwork of a highlighted Top Picks tile goes behind the rows, and takes the place of the rows above it
+    hero_update_and_draw(dt);
+
     // Rows that have scrolled above the header area are cut off
-    SDL_Rect clip = { 0, layout.clip_top, geo.screen_width, geo.screen_height - layout.clip_top };
+    int clip_y = layout.clip_top;
+    if (hero_vis > 0.0F)
+        clip_y += (int) ((float) (layout.focus_top - px(0.012F) - layout.clip_top) * hero_vis);
+    SDL_Rect clip = { 0, clip_y, geo.screen_width, geo.screen_height - clip_y };
     SDL_RenderSetClipRect(renderer, &clip);
     for (int i = 0; i < num_rows; i++) {
         int top = layout.focus_top + (int) (((float) i + rows[i].slide - scroll_y) * (float) layout.pitch);
-        if (top > geo.screen_height || top + layout.pitch < layout.clip_top)
+        if (top > geo.screen_height || top + layout.pitch < clip_y)
             continue;
         draw_row(&rows[i], top, i == focus_row && has_focus);
     }

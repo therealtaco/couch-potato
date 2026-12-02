@@ -201,6 +201,7 @@ endif ()
 
 # Installation - Common
 install(TARGETS ${EXECUTABLE_TITLE} DESTINATION "${INSTALL_DIR_BIN}")
+install(PROGRAMS "${PROJECT_SOURCE_DIR}/scripts/couch-potato-picks" DESTINATION "${INSTALL_DIR_BIN}")   # the helper behind the Top Picks row
 install(FILES "${PROJECT_BINARY_DIR}/install/config.ini" DESTINATION "${INSTALL_DIR_CONFIGFILE}")
 install(DIRECTORY "${PROJECT_SOURCE_DIR}/assets" DESTINATION "${INSTALL_DIR_ASSETS}")
 if (PACKAGE)

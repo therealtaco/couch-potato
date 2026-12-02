@@ -300,6 +300,21 @@ SDL_Surface *render_text(const char *text, TextInfo *info, SDL_Rect *rect, int *
         if (info->oversize_mode == OVERSIZE_TRUNCATE) {
             utf8_truncate(text_buffer, w, info->max_width);
             TTF_SizeUTF8(info->font, text_buffer, &w, &h);
+
+            // The cut above goes by the average width of a letter, so a title of wide letters (capitals, say) can still be
+            // too long. Take letters off before the "..." until the text really fits.
+            while (w > info->max_width) {
+                size_t len = strlen(text_buffer);
+                if (len < 5 || strcmp(text_buffer + len - 3, "...") != 0)
+                    break;
+                char *p = text_buffer + len - 4;
+                while (p > text_buffer && ((unsigned char) *p & 0xC0) == 0x80)
+                    p--;
+                if (p == text_buffer)
+                    break;
+                memcpy(p, "...", 4);
+                TTF_SizeUTF8(info->font, text_buffer, &w, &h);
+            }
         }
 
         // Shrink mode:
